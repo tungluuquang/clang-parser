@@ -10,7 +10,7 @@
   -cfg-out=./output/cfg \
   -index-out=./output \
   -func=distance \
-  sample/sample.cpp \
+  fixtures/sample/sample.cpp \
   -- -std=c++17 -Isample
 ```
 
@@ -48,7 +48,7 @@ When `-p` is set, do **not** append extra compiler flags after `--`.
 
 ```bash
 # AST entities only — skip includes, macros, diagnostics
-clang_parser -extractors=cursor sample/sample.cpp -- -std=c++17 -Isample
+clang_parser -extractors=cursor fixtures/sample/sample.cpp -- -std=c++17 -Ifixtures/sample
 ```
 
 ### Parse from cached AST (fast path)
@@ -103,7 +103,7 @@ curl -X POST http://localhost:8080/parse \
   -H "Content-Type: application/json" \
   -d '{
     "project_id": "default",
-    "project_path": "/input/sample/sample.cpp",
+    "project_path": "/input/fixtures/sample/sample.cpp",
     "func": "distance",
     "cfg_all": false
   }'
@@ -115,7 +115,7 @@ curl -X POST http://localhost:8080/parse \
 # Submit job
 curl -X POST "http://localhost:8080/parse?async=true" \
   -H "Content-Type: application/json" \
-  -d '{"project_id":"default","project_path":"/input/sample/sample.cpp","func":"distance"}'
+  -d '{"project_id":"default","project_path":"/input/fixtures/sample/sample.cpp","func":"distance"}'
 
 # Poll status
 curl http://localhost:8080/parse/jobs/{job_id}
@@ -149,7 +149,7 @@ curl http://localhost:8080/projects/default/status
   },
   "results": [
     {
-      "file": "/input/sample/sample.cpp",
+      "file": "/input/fixtures/sample/sample.cpp",
       "extractors": ["cursor", "includes", "macros", "diags"],
       "functions": [
         {
@@ -201,5 +201,5 @@ Force cold rebuild:
 ```bash
 curl -X POST http://localhost:8080/parse \
   -H "Content-Type: application/json" \
-  -d '{"project_id":"default","project_path":"/input/sample/sample.cpp","force_cold":true}'
+  -d '{"project_id":"default","project_path":"/input/fixtures/sample/sample.cpp","force_cold":true}'
 ```

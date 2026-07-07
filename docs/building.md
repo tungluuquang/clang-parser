@@ -107,7 +107,7 @@ docker run --rm clang-parser:builder \
 | Test | What it verifies |
 |------|------------------|
 | `ast_cache_test` | Cache key, meta, failed-record logic |
-| `golden_sample_test` | AST/CFG output against `sample/sample.cpp` |
+| `golden_sample_test` | AST/CFG output against `fixtures/sample/sample.cpp` |
 | `integration_test` | End-to-end parse, cache, CFG, index |
 | `runtime_api_test` | Runtime daemon HTTP API |
 | `gateway_api_test` | Gateway routing, async jobs, sandbox |

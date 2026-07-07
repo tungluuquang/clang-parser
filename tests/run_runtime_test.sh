@@ -40,7 +40,7 @@ assert status["schema_version"] == "1.0"
 req = urllib.request.Request(
     f"{base}/parse",
     data=json.dumps({
-        "project_path": f"{__import__('os').environ['VOL_ROOT']}/sample/sample.cpp",
+        "project_path": f"{__import__('os').environ['VOL_ROOT']}/fixtures/sample/sample.cpp",
         "func": "distance",
         "cfg_all": False,
     }).encode(),

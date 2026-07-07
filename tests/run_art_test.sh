@@ -36,7 +36,7 @@ cache_root = Path(os.environ["CACHE_ROOT"])
 req = urllib.request.Request(
     f"{base}/parse",
     data=json.dumps({
-        "project_path": f"{vol_root}/sample/sample.cpp",
+        "project_path": f"{vol_root}/fixtures/sample/sample.cpp",
         "func": "distance",
         "cfg_all": False,
     }).encode(),

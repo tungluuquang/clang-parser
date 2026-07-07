@@ -42,7 +42,7 @@ Synchronous parse. Proxies to the runtime selected by `project_id`.
 ```json
 {
   "project_id": "default",
-  "project_path": "/input/sample/sample.cpp",
+  "project_path": "/input/fixtures/sample/sample.cpp",
   "files": null,
   "func": "distance",
   "cfg_all": false,
@@ -120,7 +120,7 @@ Proxies runtime status with gateway routing info.
 Backward-compatible single-function CFG endpoint.
 
 ```json
-{ "file_path": "/input/sample/sample.cpp", "func_name": "distance" }
+{ "file_path": "/input/fixtures/sample/sample.cpp", "func_name": "distance" }
 ```
 
 ---
@@ -219,7 +219,7 @@ Same request body as gateway. Returns `ParseResponse`:
 #### `POST /api/cfg`
 
 ```json
-{ "file_path": "/input/sample/sample.cpp", "func_name": "distance" }
+{ "file_path": "/input/fixtures/sample/sample.cpp", "func_name": "distance" }
 ```
 
 Returns the CFG object directly (not the full envelope).

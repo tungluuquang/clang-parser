@@ -30,7 +30,7 @@ docker compose up gateway runtime redis minio
 # Parse via gateway
 curl -X POST http://localhost:8080/parse \
   -H "Content-Type: application/json" \
-  -d '{"project_id":"default","project_path":"/input/sample/sample.cpp","func":"distance"}'
+  -d '{"project_id":"default","project_path":"/input/fixtures/sample/sample.cpp","func":"distance"}'
 ```
 
 ## Repository Layout
@@ -42,7 +42,7 @@ clang-setup/
 ├── parser_gateway/       # Ingress router (Phase 1)
 ├── schemas/              # JSON API contracts (Phase 0)
 ├── tests/                # CTest + shell integration tests
-├── sample/               # Golden test fixture
+├── fixtures/sample/      # Golden test fixture
 ├── docs/                 # This documentation
 ├── Dockerfile            # builder + runtime stages
 ├── docker-compose.yml    # Production services

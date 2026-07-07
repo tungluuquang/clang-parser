@@ -17,7 +17,7 @@ mkdir -p "$AST_DIR" "$CFG_DIR" "$INDEX_DIR"
   -cache-dir="$AST_DIR" \
   -cfg-out="$CFG_DIR" \
   -index-out="$INDEX_DIR" \
-  "$PROJECT_DIR/sample/sample.cpp" \
+  "$PROJECT_DIR/fixtures/sample/sample.cpp" \
   -- -std=c++17 -I"$PROJECT_DIR/sample" \
   > "$OUTPUT_JSON"
 

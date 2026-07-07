@@ -9,7 +9,7 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 OUTPUT_JSON="$WORK_DIR/parse_result.json"
 MACRO_FILE="$PROJECT_DIR/tests/extractor/macro_sample.cpp"
-SAMPLE_FILE="$PROJECT_DIR/sample/sample.cpp"
+SAMPLE_FILE="$PROJECT_DIR/fixtures/sample/sample.cpp"
 
 "$PARSER_BIN" \
   -cache-dir="$WORK_DIR/ast" \

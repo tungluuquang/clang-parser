@@ -89,7 +89,7 @@ if(PARSER_BUILD_TESTS)
     NAME golden_sample_test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_golden_test.sh
             $<TARGET_FILE:clang_parser>
-            ${CMAKE_CURRENT_SOURCE_DIR}/sample/sample.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sample/sample.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden
   )
 

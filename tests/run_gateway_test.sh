@@ -50,7 +50,7 @@ assert ready["healthy_runtimes"] >= 1
 # Sync parse via gateway
 payload = {
     "project_id": "gateway-test",
-    "project_path": f"{vol_root}/sample/sample.cpp",
+    "project_path": f"{vol_root}/fixtures/sample/sample.cpp",
     "func": "distance",
     "cfg_all": False,
 }

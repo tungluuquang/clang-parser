@@ -83,7 +83,6 @@ COPY entrypoint.sh /app/entrypoint.sh
 COPY parser_runtime /app/parser_runtime
 COPY parser_gateway /app/parser_gateway
 COPY schemas /app/schemas
-COPY server.py /app/server.py
 RUN chmod +x /app/entrypoint.sh /app/clang_parser
 
 ENV LD_LIBRARY_PATH=/app/libs
