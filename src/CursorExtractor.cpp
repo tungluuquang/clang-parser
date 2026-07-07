@@ -34,6 +34,7 @@ public:
 
     llvm::json::Object obj;
     obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(obj, decl);
     obj["name"] = name;
     obj["kind"] = "namespace";
     obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
@@ -52,6 +53,7 @@ public:
 
     llvm::json::Object obj;
     obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(obj, decl);
     obj["name"] = name;
     obj["kind"] = llvm::isa<clang::TypeAliasDecl>(decl) ? "type_alias" : "typedef";
     obj["underlying_type"] = decl->getUnderlyingType().getAsString();
@@ -66,6 +68,7 @@ public:
     }
     llvm::json::Object obj;
     obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(obj, decl);
     obj["name"] = decl->getQualifiedNameAsString();
     obj["kind"] = "function_template";
     obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
@@ -82,6 +85,7 @@ public:
     }
     llvm::json::Object obj;
     obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(obj, decl);
     obj["name"] = decl->getQualifiedNameAsString();
     obj["kind"] = "class_template";
     obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
@@ -102,6 +106,7 @@ public:
 
     llvm::json::Object obj;
     obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(obj, decl);
     obj["name"] = name;
     obj["type"] = decl->getType().getAsString();
     obj["storage"] = decl->isStaticLocal() ? "static_local"
@@ -124,6 +129,7 @@ public:
 
     llvm::json::Object func_obj;
     func_obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(func_obj, decl);
     func_obj["name"] = name;
     func_obj["kind"] = get_function_kind(decl);
     func_obj["return_type"] = decl->getReturnType().getAsString();
@@ -160,6 +166,7 @@ public:
       }
       llvm::json::Object param_obj;
       param_obj["node_id"] = static_cast<int64_t>(registry_.id_for(param));
+      attach_decl_usr(param_obj, param);
       param_obj["name"] = param->getNameAsString();
       param_obj["type"] = param->getType().getAsString();
       param_obj["location"] = location_to_json(ctx_, param->getBeginLoc(), param->getEndLoc());
@@ -201,6 +208,7 @@ public:
 
     llvm::json::Object record_obj;
     record_obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(record_obj, decl);
     record_obj["name"] = name;
     record_obj["kind"] = decl->isStruct()   ? "STRUCT"
                          : decl->isUnion() ? "UNION"
@@ -220,6 +228,7 @@ public:
       }
       llvm::json::Object field_obj;
       field_obj["node_id"] = static_cast<int64_t>(registry_.id_for(field));
+      attach_decl_usr(field_obj, field);
       field_obj["name"] = field->getNameAsString();
       field_obj["type"] = field->getType().getAsString();
       field_obj["location"] = location_to_json(ctx_, field->getBeginLoc(), field->getEndLoc());
@@ -242,6 +251,7 @@ public:
 
     llvm::json::Object enum_obj;
     enum_obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
+    attach_decl_usr(enum_obj, decl);
     enum_obj["name"] = name;
     enum_obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
 
@@ -252,6 +262,7 @@ public:
       }
       llvm::json::Object ec_obj;
       ec_obj["node_id"] = static_cast<int64_t>(registry_.id_for(ec));
+      attach_decl_usr(ec_obj, ec);
       ec_obj["name"] = ec->getNameAsString();
       ec_obj["value"] = static_cast<int64_t>(ec->getInitVal().getExtValue());
       ec_obj["location"] = location_to_json(ctx_, ec->getBeginLoc(), ec->getEndLoc());
@@ -290,6 +301,9 @@ private:
         llvm::json::Object call_obj;
         call_obj["node_id"] = static_cast<int64_t>(registry_.id_for(call));
         call_obj["location"] = location_to_json(ctx_, call->getBeginLoc(), call->getEndLoc());
+        if (std::string stable_id = stable_id_for_stmt(ctx_, call); !stable_id.empty()) {
+          call_obj["stable_id"] = std::move(stable_id);
+        }
 
         std::string callee_name;
         if (const clang::Decl *callee_decl = call->getCalleeDecl()) {
@@ -298,6 +312,9 @@ private:
             call_obj["callee"] = callee_name;
           }
           call_obj["callee_node_id"] = static_cast<int64_t>(registry_.id_for(callee_decl));
+          if (std::string callee_usr = usr_for_decl(callee_decl); !callee_usr.empty()) {
+            call_obj["callee_usr"] = std::move(callee_usr);
+          }
         } else if (const clang::Expr *callee = call->getCallee()) {
           std::string text;
           llvm::raw_string_ostream os(text);

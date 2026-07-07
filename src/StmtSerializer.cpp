@@ -30,6 +30,9 @@ llvm::json::Object serialize_stmt(clang::ASTContext *ctx, const clang::Stmt *stm
   obj["kind"] = stmt->getStmtClassName();
   obj["text"] = stmt_to_text(stmt, policy);
   obj["location"] = location_to_json(ctx, stmt->getBeginLoc(), stmt->getEndLoc());
+  if (std::string stable_id = stable_id_for_stmt(ctx, stmt); !stable_id.empty()) {
+    obj["stable_id"] = std::move(stable_id);
+  }
 
   if (depth >= 2) {
     return obj;
@@ -70,6 +73,15 @@ llvm::json::Object serialize_stmt(clang::ASTContext *ctx, const clang::Stmt *stm
         var_obj["kind"] = "VarDecl";
         var_obj["name"] = var->getNameAsString();
         var_obj["type"] = var->getType().getAsString();
+        attach_decl_usr(var_obj, var);
+        if (!var_obj.getString("stable_id")) {
+          llvm::json::Object location =
+              location_to_json(ctx, var->getBeginLoc(), var->getEndLoc());
+          var_obj["location"] = llvm::json::Value(std::move(location));
+          if (const auto *loc_obj = var_obj.getObject("location")) {
+            var_obj["stable_id"] = stable_id_for_location("VarDecl", *loc_obj);
+          }
+        }
         if (const clang::Expr *init = var->getInit()) {
           var_obj["init"] = serialize_stmt(ctx, init, registry, policy, depth + 1);
         }

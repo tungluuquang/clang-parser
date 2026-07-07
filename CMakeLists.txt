@@ -55,6 +55,7 @@ target_include_directories(clang_parser PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 macro(link_clang_target target)
   target_link_libraries(${target} PRIVATE
       clangTooling
+      clangIndex
       clangASTMatchers
       clangFrontend
       clangDriver

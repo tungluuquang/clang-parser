@@ -1,5 +1,7 @@
 #include "MacroExtractor.h"
 
+#include "SourceUtils.h"
+
 #include "clang/Lex/MacroInfo.h"
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Preprocessor.h"
@@ -40,11 +42,17 @@ public:
       return;
     }
 
+    const std::string name = macro_name_tok.getIdentifierInfo()->getName().str();
+    const clang::SourceLocation loc = macro_name_tok.getLocation();
+    const std::string file = sm_.getFilename(loc).str();
+    const int64_t line = static_cast<int64_t>(sm_.getSpellingLineNumber(loc));
+
     llvm::json::Object obj;
-    obj["name"] = macro_name_tok.getIdentifierInfo()->getName().str();
-    obj["line"] = static_cast<int64_t>(sm_.getSpellingLineNumber(macro_name_tok.getLocation()));
-    obj["file"] = sm_.getFilename(macro_name_tok.getLocation()).str();
+    obj["name"] = name;
+    obj["line"] = line;
+    obj["file"] = file;
     obj["is_function_like"] = info->isFunctionLike();
+    obj["stable_id"] = stable_id_for_macro_def(name, file, line, loc, sm_);
     definitions_.push_back(std::move(obj));
   }
 
@@ -53,10 +61,16 @@ public:
     (void)definition;
     (void)args;
 
+    const std::string name = macro_name_tok.getIdentifierInfo()->getName().str();
+    const clang::SourceLocation loc = range.getBegin();
+    const std::string file = sm_.getFilename(loc).str();
+    const int64_t line = static_cast<int64_t>(sm_.getSpellingLineNumber(loc));
+
     llvm::json::Object obj;
-    obj["name"] = macro_name_tok.getIdentifierInfo()->getName().str();
-    obj["line"] = static_cast<int64_t>(sm_.getSpellingLineNumber(range.getBegin()));
-    obj["file"] = sm_.getFilename(range.getBegin()).str();
+    obj["name"] = name;
+    obj["line"] = line;
+    obj["file"] = file;
+    obj["stable_id"] = stable_id_for_macro_expand(name, file, line);
     expansions_.push_back(std::move(obj));
   }
 
@@ -94,12 +108,19 @@ void MacroExtractor::collect_from_preprocessor(llvm::json::Array &definitions) {
       continue;
     }
 
+    const std::string name = id->getName().str();
+    const clang::SourceLocation loc = info->getDefinitionLoc();
+
     llvm::json::Object obj;
-    obj["name"] = id->getName().str();
-    if (info->getDefinitionLoc().isValid()) {
-      obj["line"] = static_cast<int64_t>(
-          source_manager_->getSpellingLineNumber(info->getDefinitionLoc()));
-      obj["file"] = source_manager_->getFilename(info->getDefinitionLoc()).str();
+    obj["name"] = name;
+    if (loc.isValid()) {
+      const std::string file = source_manager_->getFilename(loc).str();
+      const int64_t line = static_cast<int64_t>(source_manager_->getSpellingLineNumber(loc));
+      obj["line"] = line;
+      obj["file"] = file;
+      obj["stable_id"] = stable_id_for_macro_def(name, file, line, loc, *source_manager_);
+    } else {
+      obj["stable_id"] = stable_id_for_macro_def(name, "", 0, loc, *source_manager_);
     }
     obj["is_function_like"] = info->isFunctionLike();
     definitions.push_back(std::move(obj));

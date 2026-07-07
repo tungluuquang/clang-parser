@@ -17,6 +17,7 @@ C++ program analysis stack built on **LLVM 18 LibTooling**, with a layered gatew
 | [Usage](usage.md) | CLI, batch mode, Docker Compose, and API workflows |
 | [API Reference](api.md) | Gateway and Runtime HTTP endpoints |
 | [Configuration](configuration.md) | Environment variables, cache layout, and schemas |
+| [Entity Identification](entity-identification-guide.md) | How nodes are classified; `stable_id`, `usr`, `node_id` |
 
 ## Quick Start
 

@@ -40,6 +40,14 @@ llvm::json::Object build_output_index(const ParserContext &context,
         if (auto node_id = func->getInteger("node_id")) {
           fn_entry["node_id"] = *node_id;
         }
+        if (auto usr = func->getString("usr")) {
+          fn_entry["usr"] = *usr;
+        }
+        if (auto stable_id = func->getString("stable_id")) {
+          fn_entry["stable_id"] = *stable_id;
+        } else if (auto usr = func->getString("usr")) {
+          fn_entry["stable_id"] = *usr;
+        }
         bool has_cfg = func->getObject("cfg") != nullptr;
         fn_entry["has_cfg"] = has_cfg;
         if (has_cfg && !context.cfg_output_dir.empty()) {

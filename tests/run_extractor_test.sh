@@ -39,6 +39,10 @@ assert "macros" in entry
 macro_names = {item["name"] for item in entry["macros"]["definitions"]}
 assert "MAX" in macro_names, macro_names
 assert "GREETING" in macro_names, macro_names
+for macro in entry["macros"]["definitions"]:
+    assert "stable_id" in macro, macro
+for expansion in entry["macros"]["expansions"]:
+    assert expansion["stable_id"].startswith("macro_expand|"), expansion
 assert isinstance(entry["macros"]["expansions"], list)
 assert "diagnostics" in entry
 assert isinstance(entry["diagnostics"], list)

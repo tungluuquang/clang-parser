@@ -1,5 +1,7 @@
 #include "IncludeExtractor.h"
 
+#include "SourceUtils.h"
+
 #include "clang/Lex/PPCallbacks.h"
 #include "clang/Lex/Preprocessor.h"
 
@@ -31,20 +33,27 @@ public:
     (void)file_kind;
 
     const bool is_system = sm_.isInSystemHeader(hash_loc) || is_angled;
+    const int64_t line = static_cast<int64_t>(sm_.getSpellingLineNumber(hash_loc));
+    const std::string to_file = file_name.str();
+    const std::string stable_id = stable_id_for_include(source_file_, to_file, line);
+
     llvm::json::Object inc;
-    inc["path"] = file_name.str();
-    inc["line"] = static_cast<int64_t>(sm_.getSpellingLineNumber(hash_loc));
+    inc["from"] = source_file_;
+    inc["path"] = to_file;
+    inc["line"] = line;
     inc["kind"] = is_system ? "system" : "user";
     inc["angled"] = is_angled;
+    inc["stable_id"] = stable_id;
     includes_.push_back(std::move(inc));
 
-    nodes_.insert(file_name.str());
+    nodes_.insert(to_file);
     nodes_.insert(source_file_);
     llvm::json::Object edge;
     edge["from"] = source_file_;
-    edge["to"] = file_name.str();
-    edge["line"] = static_cast<int64_t>(sm_.getSpellingLineNumber(hash_loc));
+    edge["to"] = to_file;
+    edge["line"] = line;
     edge["kind"] = is_system ? "system" : "user";
+    edge["stable_id"] = stable_id;
     edges_.push_back(std::move(edge));
   }
 

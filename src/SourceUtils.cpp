@@ -2,6 +2,7 @@
 
 #include "clang/AST/DeclCXX.h"
 #include "clang/Basic/SourceManager.h"
+#include "clang/Index/USRGeneration.h"
 
 #include "llvm/Support/Path.h"
 
@@ -60,6 +61,84 @@ bool should_skip_decl(llvm::StringRef name, bool include_anonymous) {
     return false;
   }
   return is_anonymous_name(name);
+}
+
+std::string usr_for_decl(const clang::Decl *decl) {
+  if (!decl) {
+    return {};
+  }
+  llvm::SmallString<256> buffer;
+  // true means the generated USR should be ignored.
+  if (clang::index::generateUSRForDecl(decl, buffer)) {
+    return {};
+  }
+  return std::string(buffer);
+}
+
+std::string usr_for_macro(llvm::StringRef name, clang::SourceLocation loc,
+                          const clang::SourceManager &sm) {
+  if (!loc.isValid()) {
+    return {};
+  }
+  llvm::SmallString<256> buffer;
+  if (clang::index::generateUSRForMacro(name, loc, sm, buffer)) {
+    return {};
+  }
+  return std::string(buffer);
+}
+
+void attach_decl_usr(llvm::json::Object &obj, const clang::Decl *decl) {
+  if (std::string usr = usr_for_decl(decl); !usr.empty()) {
+    obj["usr"] = usr;
+    obj["stable_id"] = std::move(usr);
+  }
+}
+
+std::string stable_id_for_location(llvm::StringRef kind, const llvm::json::Object &location) {
+  std::string file;
+  int64_t line = 0;
+  int64_t column = 0;
+  int64_t offset = 0;
+  if (auto value = location.getString("file")) {
+    file = value->str();
+  }
+  if (auto value = location.getInteger("line")) {
+    line = *value;
+  }
+  if (auto value = location.getInteger("column")) {
+    column = *value;
+  }
+  if (auto value = location.getInteger("offset")) {
+    offset = *value;
+  }
+  return (kind + "|" + file + "|" + std::to_string(line) + "|" + std::to_string(column) + "|" +
+          std::to_string(offset))
+      .str();
+}
+
+std::string stable_id_for_stmt(clang::ASTContext *ctx, const clang::Stmt *stmt) {
+  if (!stmt) {
+    return {};
+  }
+  llvm::json::Object location = location_to_json(ctx, stmt->getBeginLoc(), stmt->getEndLoc());
+  return stable_id_for_location(stmt->getStmtClassName(), location);
+}
+
+std::string stable_id_for_include(llvm::StringRef from_file, llvm::StringRef to_file,
+                                 int64_t line) {
+  return ("include|" + from_file + "|" + to_file + "|" + std::to_string(line)).str();
+}
+
+std::string stable_id_for_macro_def(llvm::StringRef name, llvm::StringRef file, int64_t line,
+                                    clang::SourceLocation loc, const clang::SourceManager &sm) {
+  if (std::string usr = usr_for_macro(name, loc, sm); !usr.empty()) {
+    return usr;
+  }
+  return ("macro|" + name + "|" + file + "|" + std::to_string(line)).str();
+}
+
+std::string stable_id_for_macro_expand(llvm::StringRef name, llvm::StringRef file, int64_t line) {
+  return ("macro_expand|" + name + "|" + file + "|" + std::to_string(line)).str();
 }
 
 std::string get_function_kind(const clang::FunctionDecl *decl) {

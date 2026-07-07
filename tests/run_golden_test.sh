@@ -63,15 +63,23 @@ class_names = {cls["name"] for cls in entry["classes"]}
 for expected in ("Shape", "Circle", "Point"):
     assert expected in class_names, f"missing class: {expected}"
 
+circle = next(cls for cls in entry["classes"] if cls["name"] == "Circle")
+assert "usr" in circle and circle["usr"].startswith("c:")
+assert circle["fields"][0]["usr"].startswith("c:")
+
 enum_names = {enum["name"] for enum in entry["enums"]}
 assert "Color" in enum_names
 
 distance = next(fn for fn in entry["functions"] if fn["name"] == "distance")
 assert "node_id" in distance
+assert "usr" in distance and distance["usr"].startswith("c:")
+assert distance.get("stable_id") == distance["usr"]
 assert "location" in distance and "line" in distance["location"]
 assert "kind" in distance and distance["kind"] == "function"
 assert "cfg" in distance
 assert "blocks" in distance["cfg"]
+assert distance["cfg"].get("function_usr") == distance["usr"]
+assert distance["cfg"].get("function_stable_id") == distance["usr"]
 assert distance["cfg"]["entry_block_id"] >= 0
 
 first_block_with_stmt = next(
@@ -80,8 +88,10 @@ first_block_with_stmt = next(
 stmt = first_block_with_stmt["statements"][0]
 assert isinstance(stmt, dict)
 assert "node_id" in stmt and "kind" in stmt and "location" in stmt
+assert "stable_id" in stmt and stmt["stable_id"].startswith(stmt["kind"] + "|")
 
 circle_area = next(fn for fn in entry["functions"] if fn["name"] == "Circle::area")
+assert "usr" in circle_area and circle_area["usr"].startswith("c:")
 assert circle_area["kind"] == "virtual_method"
 assert "override" in circle_area.get("attributes", [])
 

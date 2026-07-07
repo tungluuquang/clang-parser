@@ -35,6 +35,10 @@ std::optional<llvm::json::Value> build_cfg_json(clang::ASTContext *ctx,
   llvm::json::Object cfg_obj;
   cfg_obj["function"] = decl->getQualifiedNameAsString();
   cfg_obj["function_node_id"] = static_cast<int64_t>(registry.id_for(decl));
+  if (std::string function_usr = usr_for_decl(decl); !function_usr.empty()) {
+    cfg_obj["function_usr"] = function_usr;
+    cfg_obj["function_stable_id"] = function_usr;
+  }
   cfg_obj["entry_block_id"] = static_cast<int>(cfg->getEntry().getBlockID());
   cfg_obj["exit_block_id"] = static_cast<int>(cfg->getExit().getBlockID());
 
