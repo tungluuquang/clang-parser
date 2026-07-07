@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+*.o
+*.a
+
+# Git
+.git/
+.gitignore
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Release output
+release/
+dist/

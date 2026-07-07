@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clang-parser.local/schemas/events.json",
+  "title": "ParserEvent",
+  "type": "object",
+  "required": ["event", "project_id", "timestamp"],
+  "properties": {
+    "event": {
+      "type": "string",
+      "enum": [
+        "runtime.init_started",
+        "runtime.init_completed",
+        "parse.started",
+        "parse.completed",
+        "parse.failed",
+        "cache.hit",
+        "cache.miss",
+        "container.cold_boot",
+        "pch.build_started",
+        "pch.build_completed",
+        "art.upload_started",
+        "art.upload_completed"
+      ]
+    },
+    "project_id": { "type": "string" },
+    "job_id": { "type": "string" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object" }
+  },
+  "additionalProperties": false
+}

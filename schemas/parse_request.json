@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clang-parser.local/schemas/parse_request.json",
+  "title": "ParseRequest",
+  "type": "object",
+  "required": ["project_id", "project_path"],
+  "properties": {
+    "project_id": {
+      "type": "string",
+      "description": "Stable project identifier used for routing and cache partitioning"
+    },
+    "project_path": {
+      "type": "string",
+      "description": "Absolute path to project root on VOL (NFS/EFS mount)"
+    },
+    "files": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional subset of source files to parse; defaults to all C/C++ files under project_path"
+    },
+    "func": {
+      "type": "string",
+      "description": "Optional fully-qualified function name for targeted CFG extraction"
+    },
+    "cfg_all": {
+      "type": "boolean",
+      "default": true,
+      "description": "Build CFG for all functions when func is not set"
+    },
+    "force_cold": {
+      "type": "boolean",
+      "default": false,
+      "description": "Bypass warm cache and force a cold parse path"
+    },
+    "include_anonymous": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include anonymous/unnamed AST entities"
+    },
+    "compiler_flags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Extra compiler flags appended after -- when compile_commands.json is absent"
+    }
+  },
+  "additionalProperties": false
+}

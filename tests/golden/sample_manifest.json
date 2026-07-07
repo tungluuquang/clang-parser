@@ -1,0 +1,5 @@
+{
+  "required_functions": ["distance", "Circle::area", "clamp"],
+  "required_classes": ["Shape", "Circle", "Point"],
+  "required_enums": ["Color"]
+}

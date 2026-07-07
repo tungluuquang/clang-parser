@@ -1,0 +1,40 @@
+# Build
+build/
+bin/
+cmake-build-*/
+compile_commands.json
+
+# Parser output (AST cache, CFG, parse results)
+output/
+cache/
+
+# Compiled binaries and objects
+*.o
+*.a
+*.so
+*.ast
+*.ast.meta
+*.ast.failed
+
+# Environment (keep .env.example)
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# IDE / editors
+.idea/
+.vscode/
+*.swp
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test / temp artifacts
+*.log
+Testing/

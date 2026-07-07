@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://clang-parser.local/schemas/parse_response.json",
+  "title": "ParseResponse",
+  "type": "object",
+  "required": ["metadata", "delivery", "index", "results"],
+  "properties": {
+    "metadata": {
+      "type": "object",
+      "required": ["schema_version", "parser_version", "project_id", "timestamp"],
+      "properties": {
+        "schema_version": { "type": "string" },
+        "parser_version": { "type": "string" },
+        "project_id": { "type": "string" },
+        "llvm_version": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "duration_ms": { "type": "integer" },
+        "files_parsed": { "type": "integer" },
+        "errors": { "type": "integer" },
+        "warm_cold_state": {
+          "type": "string",
+          "enum": ["COLD_BOOTING", "WARM_READY", "STALE", "FAILED"]
+        },
+        "cache_root": { "type": "string" },
+        "compile_args": { "type": "array", "items": { "type": "string" } },
+        "source_files": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "delivery": {
+      "type": "object",
+      "required": ["mode"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["inline", "s3_uri"] },
+        "parse_result_uri": { "type": "string" },
+        "index_uri": { "type": "string" },
+        "size_bytes": { "type": "integer" },
+        "inline_threshold_bytes": { "type": "integer" }
+      }
+    },
+    "index": { "type": "object" },
+    "results": { "type": "array" },
+    "job_id": { "type": "string" }
+  },
+  "additionalProperties": false
+}

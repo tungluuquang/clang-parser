@@ -1,0 +1,144 @@
+# ============================================================
+# Production docker-compose — Clang Parser với NFS source mount
+# ============================================================
+#
+# Cách dùng:
+#   docker compose build
+#   docker compose up gateway runtime     # Phase 1 ingress + Phase 2 runtime
+#   docker compose run --rm parser /input/path/to/project   # one-shot batch
+#
+# Env vars: see .env.example
+
+services:
+  # ── Gateway: ingress router (Phase 1) ─────────────────────────────────────
+  gateway:
+    build:
+      context: .
+      target: runtime
+    image: clang-parser:runtime
+    user: "${PARSER_UID:-1000}:${PARSER_GID:-1000}"
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+    volumes:
+      - source_nfs:/input:ro
+    environment:
+      - GATEWAY_MODE=daemon
+      - GATEWAY_PORT=8080
+      - VOL_ROOT=/input
+      - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
+      - REDIS_URL=redis://redis:6379/0
+      - GATEWAY_RUNTIMES=${GATEWAY_RUNTIMES:-[{"project_id":"default","url":"http://runtime:8000"}]}
+    depends_on:
+      - runtime
+      - redis
+    entrypoint: ["/app/entrypoint.sh"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/live')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${S3_ACCESS_KEY:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "${MINIO_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+    restart: unless-stopped
+
+  # ── Runtime: long-lived per-project parser daemon (Phase 2) ───────────────
+  runtime:
+    build:
+      context: .
+      target: runtime
+    image: clang-parser:runtime
+    user: "${PARSER_UID:-1000}:${PARSER_GID:-1000}"
+    expose:
+      - "8000"
+    volumes:
+      - source_nfs:/input:ro
+      - ${CACHE_DIR:-./cache}:/cache
+    environment:
+      - RUNTIME_MODE=daemon
+      - PROJECT_ID=${PROJECT_ID:-default}
+      - CACHE_ROOT=/cache/${PROJECT_ID:-default}
+      - VOL_ROOT=/input
+      - RUNTIME_PORT=8000
+      - RUNTIME_PUBLIC_URL=http://runtime:8000
+      - GATEWAY_URL=http://gateway:8080
+      - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
+      - ENABLE_PCH=${ENABLE_PCH:-true}
+      - INLINE_THRESHOLD_BYTES=${INLINE_THRESHOLD_BYTES:-5242880}
+      - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-http://minio:9000}
+      - S3_ACCESS_KEY=${S3_ACCESS_KEY:-minioadmin}
+      - S3_SECRET_KEY=${S3_SECRET_KEY:-minioadmin}
+      - S3_AST_BUCKET=${S3_AST_BUCKET:-ast-snapshots}
+      - S3_RESULTS_BUCKET=${S3_RESULTS_BUCKET:-parse-results}
+    entrypoint: ["/app/entrypoint.sh"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ── Parser: one-shot batch parse ──────────────────────────────────────────
+  parser:
+    build:
+      context: .
+      target: runtime
+    image: clang-parser:runtime
+    user: "${PARSER_UID:-1000}:${PARSER_GID:-1000}"
+    volumes:
+      - source_nfs:/input:ro
+      - ${OUTPUT_DIR:-./output}:/output
+    environment:
+      - OUTPUT_FILE=/output/parse_result.json
+    entrypoint: ["/app/entrypoint.sh"]
+    restart: "no"
+
+  # ── Builder: compile tool ─────────────────────────────────────────────────
+  builder:
+    build:
+      context: .
+      target: builder
+    image: clang-parser:builder
+    volumes:
+      - ./src:/src/src
+      - build_cache:/src/build
+      - ./bin:/output_bin
+    working_dir: /src
+    command: >
+      bash -c "
+        cmake -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER=clang-18
+          -DCMAKE_CXX_COMPILER=clang++-18
+          -DLLVM_DIR=/usr/lib/llvm-18/lib/cmake/llvm
+          -DClang_DIR=/usr/lib/llvm-18/lib/cmake/clang
+        && cmake --build build
+        && cp build/clang_parser /output_bin/clang_parser
+      "
+
+volumes:
+  source_nfs:
+    driver: local
+    driver_opts:
+      type: nfs
+      o: "addr=${NFS_SERVER:-192.168.1.100},nfsvers=4,ro,soft,timeo=30"
+      device: ":${NFS_PATH:-/exports/projects}"
+
+  build_cache:
+  minio_data:
