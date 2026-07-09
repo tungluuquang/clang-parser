@@ -1,7 +1,12 @@
 # Build artifacts
 build/
+bin/
 *.o
 *.a
+
+# Parser output & cache (may be root-owned from Docker runs)
+output/
+cache/
 
 # Git
 .git/

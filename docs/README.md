@@ -18,6 +18,7 @@ C++ program analysis stack built on **LLVM 18 LibTooling**, with a layered gatew
 | [API Reference](api.md) | Gateway and Runtime HTTP endpoints |
 | [Configuration](configuration.md) | Environment variables, cache layout, and schemas |
 | [Entity Identification](entity-identification-guide.md) | How nodes are classified; `stable_id`, `usr`, `node_id` |
+| [CFG Testdata Format](cfg-testdata-format.md) | Mock-friendly CFG JSON for testcase generation |
 
 ## Quick Start
 
