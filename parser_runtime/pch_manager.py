@@ -159,11 +159,13 @@ class PchManager:
         clang_binary: Path,
         parser_version: str,
         resource_dir: Optional[Path] = None,
+        environment_id: Optional[str] = None,
     ):
         self.pch_dir = pch_dir
         self.clang_binary = clang_binary
         self.parser_version = parser_version
         self.resource_dir = resource_dir
+        self.environment_id = environment_id
         self.pch_dir.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -193,6 +195,8 @@ class PchManager:
         if not meta or not self.pch_path.is_file():
             return False
         if meta.get("parser_version") != self.parser_version:
+            return False
+        if self.environment_id and meta.get("environment_id") != self.environment_id:
             return False
         if compile_db:
             db_mtime = int(compile_db.stat().st_mtime)
@@ -258,6 +262,7 @@ class PchManager:
             "pch_hash": pch_hash,
             "built_at": built_at,
             "parser_version": self.parser_version,
+            "environment_id": self.environment_id,
             "include_count": include_count,
             "compile_flags": compile_flags,
             "compile_db_mtime": int(compile_db.stat().st_mtime) if compile_db else None,
@@ -276,21 +281,22 @@ class PchManager:
         )
 
     @classmethod
-    def from_env(cls, pch_dir: Path, parser_version: str) -> "PchManager":
+    def from_env(cls, pch_dir: Path, parser_version: str, environment_id: Optional[str] = None) -> "PchManager":
         clang = Path(os.environ.get("CLANG_BINARY", "/usr/bin/clang++-18"))
         if not clang.is_file():
             clang = Path(os.environ.get("CLANG_BINARY", "clang++"))
         resource_dir = Path(os.environ.get("CLANG_RESOURCE_DIR", "/app/clang-resource"))
-        return cls(pch_dir=pch_dir, clang_binary=clang, parser_version=parser_version, resource_dir=resource_dir)
+        return cls(pch_dir=pch_dir, clang_binary=clang, parser_version=parser_version, resource_dir=resource_dir, environment_id=environment_id)
 
 
 def ensure_project_pch(
     project_path: Path,
     pch_dir: Path,
     parser_version: str,
+    environment_id: Optional[str] = None,
 ) -> Optional[PchInfo]:
     compile_db = WarmColdManager.find_compile_db(
         project_path if project_path.is_dir() else project_path.parent
     )
-    manager = PchManager.from_env(pch_dir, parser_version)
+    manager = PchManager.from_env(pch_dir, parser_version, environment_id)
     return manager.ensure_pch(project_path, compile_db)

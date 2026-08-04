@@ -1,5 +1,6 @@
 #include "CFGBuilder.h"
 
+#include "CustomCfg.h"
 #include "JSONSerializer.h"
 #include "SourceUtils.h"
 #include "StmtSerializer.h"
@@ -11,17 +12,18 @@
 
 namespace parser {
 
-std::optional<llvm::json::Value> build_cfg_json(clang::ASTContext *ctx,
-                                                const clang::FunctionDecl *decl,
-                                                ParserContext &context,
-                                                NodeRegistry &registry) {
-  if (!decl->hasBody()) {
-    return std::nullopt;
-  }
-  if (!context.should_build_cfg_for(decl->getQualifiedNameAsString())) {
-    return std::nullopt;
-  }
+namespace {
 
+custom::CoverageKind parse_custom_coverage_kind(const std::string &value) {
+  if (value == "mcdc") {
+    return custom::CoverageKind::MCDC;
+  }
+  return custom::CoverageKind::Branch;
+}
+
+std::optional<llvm::json::Value> build_clang_cfg_json(clang::ASTContext *ctx,
+                                                        const clang::FunctionDecl *decl,
+                                                        NodeRegistry &registry) {
   clang::CFG::BuildOptions options;
   std::unique_ptr<clang::CFG> cfg =
       clang::CFG::buildCFG(decl, decl->getBody(), ctx, options);
@@ -95,7 +97,34 @@ std::optional<llvm::json::Value> build_cfg_json(clang::ASTContext *ctx,
   }
 
   cfg_obj["blocks"] = std::move(blocks_arr);
+  cfg_obj["cfg_engine"] = "clang";
   return llvm::json::Value(std::move(cfg_obj));
+}
+
+} // namespace
+
+std::optional<llvm::json::Value> build_cfg_json(clang::ASTContext *ctx,
+                                                const clang::FunctionDecl *decl,
+                                                ParserContext &context,
+                                                NodeRegistry &registry) {
+  if (!decl->hasBody()) {
+    return std::nullopt;
+  }
+  if (!context.should_build_cfg_for(decl->getQualifiedNameAsString())) {
+    return std::nullopt;
+  }
+
+  if (context.cfg_engine == "custom") {
+    custom::CfgBuilder builder(ctx, decl);
+    std::unique_ptr<custom::CfgGraph> graph =
+        builder.build(parse_custom_coverage_kind(context.cfg_coverage));
+    if (!graph) {
+      return std::nullopt;
+    }
+    return custom::cfg_to_json(*graph, ctx, decl, parse_custom_coverage_kind(context.cfg_coverage));
+  }
+
+  return build_clang_cfg_json(ctx, decl, registry);
 }
 
 bool write_cfg_file(const llvm::json::Value &cfg, const std::string &function_name,

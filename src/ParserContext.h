@@ -20,6 +20,7 @@ struct PathRemap {
 class ParserContext {
 public:
   std::string cache_dir = "./output/ast";
+  std::string output_dir;          // root dir for separated output artifacts
   std::string cfg_output_dir;
   std::string index_output_dir;
   std::string target_function;
@@ -31,8 +32,12 @@ public:
   std::string pch_file;
   std::string pch_hash;
   std::string llvm_version;
+  std::string environment_id;
   bool cfg_all = true;
+  std::string cfg_engine = "clang";
+  std::string cfg_coverage = "branch";
   bool include_anonymous = false;
+  bool full_ast = false;
   std::vector<std::string> enabled_extractors;
 
   std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now();

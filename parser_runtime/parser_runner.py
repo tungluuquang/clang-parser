@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import uuid
 from dataclasses import dataclass
@@ -9,15 +10,24 @@ from typing import Any, Optional
 from .art_storage import ArtStorage
 from .config import RuntimeConfig
 from .pch_manager import PchInfo, ensure_project_pch
-from .warm_cold import WarmColdManager
+from .warm_cold import WarmColdManager, WarmColdState
+
+
+import logging
+import resource
+
+logger = logging.getLogger("parser_runtime.runner")
+
+class CacheMissError(Exception):
+    """Raised when CFG is requested before AST cache is warmed."""
 
 
 @dataclass
 class ParseJobResult:
     job_id: str
     exit_code: int
-    envelope: dict[str, Any]
-    parse_result_path: Path
+    envelope: dict[str, Any]   # assembled from separated artifact files
+    parse_result_path: Path    # base output directory for this job
     stderr: str
     delivery_mode: str
     size_bytes: int
@@ -85,6 +95,8 @@ class ParserRunner:
         force_cold: bool = False,
         include_anonymous: bool = False,
         compiler_flags: Optional[list[str]] = None,
+        cfg_engine: Optional[str] = None,
+        cfg_coverage: Optional[str] = None,
     ) -> ParseJobResult:
         job_id = str(uuid.uuid4())
         self.config.ensure_dirs()
@@ -106,6 +118,7 @@ class ParserRunner:
                 project_path,
                 self.config.pch_dir,
                 self.config.parser_version,
+                self.config.environment_id,
             )
             if pch_info:
                 self.warm_cold.mark_pch_ready(
@@ -114,19 +127,27 @@ class ParserRunner:
                     pch_info.built_at,
                 )
 
-        parse_result_path = self.config.results_dir / f"parse_result_{job_id}.json"
+        parse_output_dir = self.config.results_dir / job_id
+        parse_output_dir.mkdir(parents=True, exist_ok=True)
         cmd = [
             str(self.config.parser_binary),
             f"-cache-dir={self.config.ast_dir}",
             f"-cfg-out={self.config.cfg_dir}",
             f"-index-out={self.config.results_dir}",
+            f"-output-dir={parse_output_dir}",   # separated output artifacts
             f"-project-id={self.config.project_id}",
         ]
+        if self.config.environment_id:
+            cmd.append(f"-env-id={self.config.environment_id}")
 
         if func:
             cmd.append(f"-func={func}")
         if cfg_all is False:
             cmd.append("-cfg-all=0")
+        if cfg_engine:
+            cmd.append(f"-cfg-engine={cfg_engine}")
+        if cfg_coverage:
+            cmd.append(f"-cfg-coverage={cfg_coverage}")
         if include_anonymous:
             cmd.append("-include-anonymous")
         if pch_info and pch_info.pch_path.is_file():
@@ -152,6 +173,15 @@ class ParserRunner:
         env = os.environ.copy()
         env["LD_LIBRARY_PATH"] = env.get("LD_LIBRARY_PATH", "/app/libs")
 
+        def set_limits():
+            max_memory = int(os.environ.get("PARSER_MAX_MEMORY_BYTES", "2147483648")) # 2GB
+            max_cpu = int(os.environ.get("PARSER_MAX_CPU_SEC", "300")) # 300s
+            try:
+                resource.setrlimit(resource.RLIMIT_AS, (max_memory, max_memory))
+                resource.setrlimit(resource.RLIMIT_CPU, (max_cpu, max_cpu))
+            except Exception:
+                pass
+
         result = subprocess.run(
             cmd,
             stdout=subprocess.PIPE,
@@ -159,38 +189,74 @@ class ParserRunner:
             text=True,
             env=env,
             timeout=int(os.environ.get("PARSER_TIMEOUT_SEC", "3600")),
+            preexec_fn=set_limits,
         )
+
+        is_limit_exceeded = (
+            result.returncode in (-9, -24, -getattr(resource, "SIGXCPU", 24))
+            or (result.returncode != 0 and not result.stderr.strip())
+        )
+        if is_limit_exceeded:
+            err_msg = "resource_limit_exceeded: Process terminated due to resource limit (CPU or Memory) exhaustion"
+            self.warm_cold.mark_parse_failed(err_msg)
+            raise RuntimeError(err_msg)
 
         if result.returncode != 0 and not result.stdout.strip():
             self.warm_cold.mark_parse_failed(result.stderr)
             raise RuntimeError(f"clang_parser failed: {result.stderr}")
 
-        envelope = json.loads(result.stdout)
-        envelope["job_id"] = job_id
+        # ── Assemble envelope from separated artifact files ────────────────
+        def _load(name: str) -> Any:
+            p = parse_output_dir / name
+            if p.exists():
+                with open(p, encoding="utf-8") as fh:
+                    return json.load(fh)
+            return None
 
-        metadata = envelope.setdefault("metadata", {})
-        metadata["schema_version"] = self.config.schema_version
-        metadata["project_id"] = self.config.project_id
-        metadata["warm_cold_state"] = self.warm_cold.state.value
-        metadata["cache_root"] = str(self.config.cache_root)
+        metadata_data = _load("metadata.json") or {}
+        metadata_data["schema_version"] = self.config.schema_version
+        metadata_data["project_id"] = self.config.project_id
+        metadata_data["warm_cold_state"] = self.warm_cold.state.value
+        metadata_data["cache_root"] = str(self.config.cache_root)
         if pch_info:
-            metadata["pch_hash"] = pch_info.pch_hash
-            metadata["pch_path"] = str(pch_info.pch_path)
+            metadata_data["pch_hash"] = pch_info.pch_hash
+            metadata_data["pch_path"] = str(pch_info.pch_path)
 
+        envelope = {
+            "job_id": job_id,
+            "metadata": metadata_data,
+            "index": _load("index.json"),
+            "symbols": _load("symbols.json"),
+            "cfg": _load("cfg.json"),
+            "diagnostics": _load("diagnostics.json"),
+            "includes": _load("includes.json"),
+            "macros": _load("macros.json"),
+            "output_dir": str(parse_output_dir),
+        }
+
+        # Write a combined manifest for storage/delivery tracking
+        parse_result_path = parse_output_dir / "manifest.json"
         with open(parse_result_path, "w", encoding="utf-8") as f:
-            json.dump(envelope, f, indent=2)
+            json.dump({"job_id": job_id, "output_dir": str(parse_output_dir),
+                       "files_parsed": metadata_data.get("files_parsed", 0)}, f, indent=2)
 
-        size_bytes = parse_result_path.stat().st_size
+        # Delivery decision is based on total output dir size
+        size_bytes = sum(
+            (parse_output_dir / name).stat().st_size
+            for name in ["symbols.json", "cfg.json", "diagnostics.json",
+                         "includes.json", "macros.json"]
+            if (parse_output_dir / name).exists()
+        )
         delivery_mode = "inline" if size_bytes <= self.config.inline_threshold_bytes else "s3_uri"
         envelope["delivery"] = {
             "mode": delivery_mode,
             "size_bytes": size_bytes,
             "inline_threshold_bytes": self.config.inline_threshold_bytes,
-            "parse_result_path": str(parse_result_path),
+            "output_dir": str(parse_output_dir),
             "backend": self.art.backend,
         }
         if delivery_mode == "s3_uri":
-            index_path = self.config.results_dir / "index.json"
+            index_path = parse_output_dir / "index.json"
             art_delivery = self.art.upload_parse_result(job_id, parse_result_path, index_path)
             envelope["delivery"].update(art_delivery)
             envelope["delivery"]["mode"] = "s3_uri"
@@ -207,7 +273,7 @@ class ParserRunner:
             job_id=job_id,
             exit_code=result.returncode,
             envelope=envelope,
-            parse_result_path=parse_result_path,
+            parse_result_path=parse_output_dir,
             stderr=result.stderr,
             delivery_mode=delivery_mode,
             size_bytes=size_bytes,
@@ -230,6 +296,135 @@ class ParserRunner:
 
             self.art.upload_async(_upload)
 
+    def run_warm_cache(
+        self,
+        project_path: Path,
+        files: Optional[list[str]] = None,
+        force_cold: bool = False,
+        compiler_flags: Optional[list[str]] = None,
+    ) -> tuple[ParseJobResult, list[dict[str, Any]]]:
+        job = self.run_parse(
+            project_path=project_path,
+            files=files,
+            cfg_all=False,
+            force_cold=force_cold,
+            compiler_flags=compiler_flags,
+        )
+        source_files = _collect_source_files(project_path.resolve(), files)
+        return job, self._list_ast_files(source_files)
+
+    def run_cfg_extract(
+        self,
+        project_path: Path,
+        func: str,
+        files: Optional[list[str]] = None,
+        cfg_engine: str = "custom",
+        cfg_coverage: str = "branch",
+        compiler_flags: Optional[list[str]] = None,
+    ) -> tuple[ParseJobResult, dict[str, Any], Optional[str]]:
+        project_path = project_path.resolve()
+        if not project_path.exists():
+            raise FileNotFoundError(f"Project path not found: {project_path}")
+
+        source_files = _collect_source_files(project_path, files)
+        self._ensure_ast_cache(source_files)
+
+        job = self.run_parse(
+            project_path=project_path,
+            files=files,
+            func=func,
+            cfg_all=False,
+            cfg_engine=cfg_engine,
+            cfg_coverage=cfg_coverage,
+            compiler_flags=compiler_flags,
+        )
+
+        for item in job.envelope.get("symbols", []) or []:
+            for function in item.get("functions", []):
+                if function.get("name") == func:
+                    stable_id = function.get("stable_id")
+                    # Look up CFG from dedicated cfg.json (keyed by stable_id)
+                    cfg_data = (job.envelope.get("cfg") or {}).get(stable_id or "", None)
+                    if cfg_data:
+                        return job, cfg_data, stable_id
+
+        cfg_path = self.config.cfg_dir / f"{_sanitize_filename(func)}.json"
+        if cfg_path.exists():
+            with open(cfg_path, encoding="utf-8") as f:
+                return job, json.load(f), None
+
+        raise ValueError(f"CFG not found for function: {func}")
+
+    def _list_ast_files(self, source_files: list[str]) -> list[dict[str, Any]]:
+        ast_files: list[dict[str, Any]] = []
+        for source in source_files:
+            ast_path = self._find_ast_for_source(source)
+            if ast_path is None:
+                continue
+            ast_files.append(
+                {
+                    "source": source,
+                    "ast_path": str(ast_path),
+                    "cache_valid": ast_path.is_file(),
+                }
+            )
+        return ast_files
+
+    def _ensure_ast_cache(self, source_files: list[str]) -> None:
+        missing = [source for source in source_files if self._find_ast_for_source(source) is None]
+        if missing:
+            raise CacheMissError(
+                "AST cache miss — call POST /cache/warm first. Missing: "
+                + ", ".join(missing)
+            )
+
+    def _restore_from_s3_if_any(self, source: str) -> Optional[Path]:
+        client = self.art._get_client()
+        if client is None:
+            local_ast_dir = self.art.local_root / self.art.ast_bucket
+            if local_ast_dir.is_dir():
+                stem = _safe_stem(source)
+                candidates = list(local_ast_dir.glob(f"{self.art.project_id}/{stem}_*.ast"))
+                if candidates:
+                    target_ast = max(candidates, key=lambda p: p.stat().st_mtime)
+                    cache_key = target_ast.stem
+                    ast_path = self.config.ast_dir / f"{cache_key}.ast"
+                    meta_path = Path(str(ast_path) + ".meta")
+                    if self.art.restore_ast_snapshot(cache_key, ast_path, meta_path):
+                        return ast_path
+            return None
+        try:
+            stem = _safe_stem(source)
+            prefix = f"{self.art.project_id}/{stem}_"
+            resp = client.list_objects_v2(Bucket=self.art.ast_bucket, Prefix=prefix)
+            contents = resp.get("Contents", [])
+            if not contents:
+                return None
+            contents.sort(key=lambda x: x["LastModified"], reverse=True)
+            best_key = contents[0]["Key"]
+            if best_key.endswith(".ast"):
+                cache_key = Path(best_key).stem
+                ast_path = self.config.ast_dir / f"{cache_key}.ast"
+                meta_path = Path(str(ast_path) + ".meta")
+                if self.art.restore_ast_snapshot(cache_key, ast_path, meta_path):
+                    return ast_path
+        except Exception as exc:
+            logger.warning("Failed to check/restore AST cache from S3: %s", exc)
+        return None
+
+    def _find_ast_for_source(self, source: str) -> Optional[Path]:
+        ast_candidates = list(self.config.ast_dir.glob(f"*{_safe_stem(source)}*.ast"))
+        if not ast_candidates:
+            restored = self._restore_from_s3_if_any(source)
+            if restored:
+                return restored
+            return None
+        return max(ast_candidates, key=lambda path: path.stat().st_mtime)
+
 
 def _safe_stem(source_path: str) -> str:
     return Path(source_path).stem
+
+
+def _sanitize_filename(name: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9_.-]", "_", name)

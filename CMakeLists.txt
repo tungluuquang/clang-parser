@@ -30,8 +30,10 @@ set(PARSER_CLANG_SOURCES
     src/NodeRegistry.cpp
     src/StmtSerializer.cpp
     src/OutputIndex.cpp
+    src/OutputWriter.cpp
     src/ClangResource.cpp
     src/CFGBuilder.cpp
+    src/CustomCfgBuilder.cpp
     src/ExtractorRegistry.cpp
     src/CursorExtractor.cpp
     src/IncludeExtractor.cpp

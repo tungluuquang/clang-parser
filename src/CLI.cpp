@@ -16,6 +16,11 @@ llvm::cl::opt<std::string> TargetFunction(
     llvm::cl::desc("Only generate CFG for the specified function (fully qualified name)"),
     llvm::cl::cat(ToolCategory));
 
+llvm::cl::opt<std::string> OutputDir(
+    "output-dir",
+    llvm::cl::desc("Root directory for separated output artifacts (symbols.json, cfg.json, etc.)"),
+    llvm::cl::cat(ToolCategory));
+
 llvm::cl::opt<std::string> CfgOutputDir(
     "cfg-out",
     llvm::cl::desc("Directory to write the individual function CFG JSON files"),
@@ -42,9 +47,28 @@ llvm::cl::opt<bool> CfgAll(
     llvm::cl::init(true),
     llvm::cl::cat(ToolCategory));
 
+llvm::cl::opt<std::string> CfgEngine(
+    "cfg-engine",
+    llvm::cl::desc("CFG builder engine: clang (default) or custom"),
+    llvm::cl::init("clang"),
+    llvm::cl::cat(ToolCategory));
+
+llvm::cl::opt<std::string> CfgCoverage(
+    "cfg-coverage",
+    llvm::cl::desc("Coverage CFG shape for custom engine: branch or mcdc"),
+    llvm::cl::init("branch"),
+    llvm::cl::cat(ToolCategory));
+
 llvm::cl::opt<bool> IncludeAnonymous(
     "include-anonymous",
     llvm::cl::desc("Include anonymous/unnamed AST entities in output"),
+    llvm::cl::init(false),
+    llvm::cl::cat(ToolCategory));
+
+llvm::cl::opt<bool> FullAst(
+    "full-ast",
+    llvm::cl::desc("Serialize the complete function body AST (unlimited depth) into "
+                   "functions[].body for functions matching -func (or all when -func is unset)"),
     llvm::cl::init(false),
     llvm::cl::cat(ToolCategory));
 
@@ -56,6 +80,11 @@ llvm::cl::opt<std::string> ProjectId(
 llvm::cl::opt<std::string> PchFile(
     "pch-file",
     llvm::cl::desc("Precompiled header (.pch) to include when building AST cache"),
+    llvm::cl::cat(ToolCategory));
+
+llvm::cl::opt<std::string> EnvironmentId(
+    "env-id",
+    llvm::cl::desc("Environment identifier for partition and validity checks"),
     llvm::cl::cat(ToolCategory));
 
 llvm::cl::opt<std::string> ExtractorsOption(
@@ -74,6 +103,9 @@ static bool parse_path_remap(const std::string &value, parser::PathRemap &remap)
 }
 
 void populate_context(ParserContext &context) {
+  if (!OutputDir.empty()) {
+    context.output_dir = OutputDir.getValue();
+  }
   if (!CacheOutputDir.empty()) {
     context.cache_dir = CacheOutputDir.getValue();
   }
@@ -89,12 +121,18 @@ void populate_context(ParserContext &context) {
     context.target_function = TargetFunction.getValue();
   }
   context.cfg_all = CfgAll;
+  context.cfg_engine = CfgEngine.getValue();
+  context.cfg_coverage = CfgCoverage.getValue();
   context.include_anonymous = IncludeAnonymous;
+  context.full_ast = FullAst;
   if (!ProjectId.empty()) {
     context.project_id = ProjectId.getValue();
   }
   if (!PchFile.empty()) {
     context.pch_file = PchFile.getValue();
+  }
+  if (!EnvironmentId.empty()) {
+    context.environment_id = EnvironmentId.getValue();
   }
   context.enabled_extractors = parse_extractor_names(ExtractorsOption.getValue());
 

@@ -49,7 +49,7 @@ std::string failed_path_for(llvm::StringRef ast_path) {
 
 bool is_cache_valid(llvm::StringRef source_path, llvm::StringRef cache_path,
                     llvm::StringRef command_hash, llvm::StringRef pch_hash,
-                    llvm::StringRef parser_version) {
+                    llvm::StringRef parser_version, llvm::StringRef environment_id) {
   llvm::sys::fs::file_status src_status;
   llvm::sys::fs::file_status cache_status;
   if (llvm::sys::fs::status(source_path, src_status)) {
@@ -82,6 +82,10 @@ bool is_cache_valid(llvm::StringRef source_path, llvm::StringRef cache_path,
   }
   if (!parser_version.empty() && !meta->parser_version.empty() &&
       meta->parser_version != parser_version.str()) {
+    return false;
+  }
+  if (!environment_id.empty() && !meta->environment_id.empty() &&
+      meta->environment_id != environment_id.str()) {
     return false;
   }
   return true;
@@ -136,6 +140,9 @@ std::optional<CacheMeta> read_cache_meta(llvm::StringRef meta_path) {
   if (auto version = obj->getString("parser_version")) {
     meta.parser_version = version->str();
   }
+  if (auto env_id = obj->getString("environment_id")) {
+    meta.environment_id = env_id->str();
+  }
   if (auto etag = obj->getString("s3_etag")) {
     meta.s3_etag = etag->str();
   }
@@ -152,6 +159,9 @@ bool write_cache_meta(llvm::StringRef meta_path, const CacheMeta &meta) {
   }
   if (!meta.parser_version.empty()) {
     obj["parser_version"] = meta.parser_version;
+  }
+  if (!meta.environment_id.empty()) {
+    obj["environment_id"] = meta.environment_id;
   }
   if (!meta.s3_etag.empty()) {
     obj["s3_etag"] = meta.s3_etag;

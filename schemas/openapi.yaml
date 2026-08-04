@@ -1,0 +1,722 @@
+openapi: 3.0.3
+
+info:
+  title: Parser Layer API
+  version: 1.5.0
+  summary: Warm project → CFG theo hàm
+  description: |
+    ## Kiến trúc
+
+    ```
+    Java App  ──▶  Gateway :8080  ──▶  Runtime :8000  ──▶  clang_parser
+                        │                    │
+                        │                    ├── .ast cache (per source file)
+                        │                    └── index (USR → source file)
+                        └── route theo project_id
+    ```
+
+    ## Mô hình dữ liệu
+
+    | Artifact | Granularity | Ví dụ |
+    |----------|-------------|-------|
+    | `.ast` | 1 source file (translation unit) | `src/os.cc` → `os_cc_{hash}.ast` |
+    | `index` | 1 project | `stable_id` (USR) → `src/os.cc` + signature |
+    | `cfg` | 1 overload | graph nodes/edges cho path-finding |
+
+    ## Overload (cùng tên, khác tham số)
+
+    Qualified name (`fmt::print`) **không unique** khi có overload.
+    Dùng **Clang USR** (`function_stable_id`) — unique per overload:
+
+    ```
+    fmt::print(int)         → c:@N@fmt@F@print#I#
+    fmt::print(string_view) → c:@N@fmt@F@print#I#.#@...
+    ```
+
+    Lấy USR từ `index.functions[]` sau bước ① warm.
+
+    ## Luồng CFG (Java consumer)
+
+    **Parse full project một lần, lấy CFG nhiều lần:**
+
+    ```
+    ① POST /projects/{id}/cache/warm     compile .ast + build index (chậm, 1 lần)
+    ② POST /projects/{id}/cfg            CFG từng hàm (nhanh, N lần)
+    ```
+
+    ```
+    GET /projects/{id}/status                  (tùy chọn) kiểm tra warm xong chưa
+    GET /projects/{id}/cache/ast/uri?source=…  (tùy chọn) URI .ast trên S3/MinIO
+    ```
+
+    **Không** dùng `POST /parse` để lấy CFG — endpoint đó dành cho full AST analysis.
+
+    ## ART storage (S3/MinIO)
+
+    Sau warm, `.ast` được upload async lên bucket `ast-snapshots`:
+
+    ```
+    s3://ast-snapshots/{project_id}/{cache_key}.ast
+    s3://ast-snapshots/{project_id}/{cache_key}.ast.meta
+    ```
+
+    Consumer lấy URI qua `GET /cache/ast/uri` — download trực tiếp từ object store.
+
+    ## CFG engine
+
+    | Field | Giá trị | Output |
+    |-------|---------|--------|
+    | `cfg_engine` | `custom` (default) | `nodes[]` + `edges[]` |
+    | `cfg_engine` | `clang` | `blocks[]` |
+    | `cfg_coverage` | `branch` (default) | Nhánh if/loop/switch |
+    | `cfg_coverage` | `mcdc` | Tách `&&` / `||` |
+
+servers:
+  - url: http://localhost:8080
+    description: Parser Gateway
+
+tags:
+  - name: Workflow
+    description: Luồng chính — warm project rồi CFG theo hàm
+  - name: Cache
+    description: AST cache — status, warm, artifact URI
+  - name: Analysis
+    description: Parse full project — entities + index (không dùng cho CFG)
+
+paths:
+
+  # ── BƯỚC 0 (tùy chọn) ─────────────────────────────────────────────────────
+
+  /projects/{project_id}/status:
+    get:
+      operationId: getProjectStatus
+      summary: ⓪ Kiểm tra cache đã sẵn sàng chưa
+      description: |
+        Poll trước khi warm (project lớn) hoặc debug lỗi compile.
+
+        | `state` | Ý nghĩa |
+        |---------|---------|
+        | `WARM_READY` | Cache OK — có thể gọi `/cfg` |
+        | `COLD_BOOTING` | Chưa warm — gọi `/cache/warm` trước |
+        | `STALE` | Thiếu `compile_commands.json` |
+        | `FAILED` | Lỗi compile lần trước |
+      tags: [Cache]
+      security: [{ ApiKey: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectStatus'
+              example:
+                project_id: fmt
+                state: WARM_READY
+                ast_cache_count: 42
+                compile_db_path: /input/fmt/build/compile_commands.json
+
+  /projects/{project_id}/cache/ast/uri:
+    get:
+      operationId: getAstUri
+      summary: Lấy URI file .ast trên S3/MinIO
+      description: |
+        Trả URI (và presigned URL) của `.ast` + `.meta` cho **một source file**.
+
+        Dùng khi consumer cần download AST snapshot trực tiếp từ object store
+        (backup, replicate sang runtime khác, debug).
+
+        **Yêu cầu:** đã warm (①). Snapshot upload async sau warm — có thể
+        trả `404` nếu upload chưa xong.
+
+        Tra cứu theo:
+        - `source` — đường dẫn file (relative hoặc absolute trên VOL)
+        - `func` — server resolve source file từ index (thay cho `source`)
+      tags: [Cache]
+      security: [{ ApiKey: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - name: source
+          in: query
+          schema: { type: string, example: src/os.cc }
+          description: Translation unit. Bắt buộc nếu không có `func`.
+        - name: func
+          in: query
+          schema: { type: string, example: fmt::file::dup2 }
+          description: Resolve source file từ index. Ambiguous nếu overload.
+        - name: function_stable_id
+          in: query
+          schema: { type: string, example: "c:@N@fmt@N@v12@S@file@F@dup2#I#" }
+          description: Clang USR — unique, khuyến nghị khi có overload.
+      responses:
+        '200':
+          description: AST artifact URIs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AstUriResponse'
+              example:
+                project_id: fmt
+                source: /input/fmt/src/os.cc
+                cache_key: os_cc_a1b2_def3
+                backend: s3
+                ast_uri: s3://ast-snapshots/fmt/os_cc_a1b2_def3.ast
+                meta_uri: s3://ast-snapshots/fmt/os_cc_a1b2_def3.ast.meta
+                ast_presigned_url: http://minio:9000/ast-snapshots/fmt/os_cc_a1b2_def3.ast?X-Amz-...
+                meta_presigned_url: http://minio:9000/ast-snapshots/fmt/os_cc_a1b2_def3.ast.meta?X-Amz-...
+                etag: d41d8cd98f00b204e9800998ecf8427e
+                size_bytes: 2457600
+                cache_valid: true
+                expires_in_sec: 3600
+        '404':
+          description: Chưa warm, chưa upload S3, hoặc file không tồn tại
+          $ref: '#/components/responses/Error'
+
+  # ── BƯỚC 1 — PARSE / WARM FULL PROJECT ────────────────────────────────────
+
+  /projects/{project_id}/cache/warm:
+    post:
+      operationId: warmCache
+      summary: ① Warm project — compile .ast + build index
+      description: |
+        **Bước bắt buộc** trước khi lấy CFG.
+
+        - Compile/reuse `.ast` cho từng source file
+        - Build `index` — catalog `function_stable_id` (USR) + signature → source file
+        - **Không** trả CFG
+        - **Không** cần `func`
+
+        Gọi **1 lần** cho project. Sau đó gọi `/cfg` cho từng hàm cần path-finding.
+      tags: [Cache]
+      security: [{ ApiKey: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WarmRequest'
+            examples:
+              full_project:
+                summary: Warm toàn project
+                value: {}
+              subset:
+                summary: Warm subset file
+                value:
+                  files: [src/os.cc, src/format.cc]
+      responses:
+        '200':
+          description: Project đã warm
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WarmResponse'
+              example:
+                project_id: fmt
+                warm_cold_state: WARM_READY
+                ast_files:
+                  - source: /input/fmt/src/os.cc
+                    ast_path: /cache/ast/os_cc_a1b2_def3.ast
+                    cache_valid: true
+                index:
+                  function_count: 1284
+                  functions:
+                    - name: fmt::file::dup2
+                      signature: "(int, int)"
+                      function_stable_id: c:@N@fmt@N@v12@S@file@F@dup2#I#
+                      source: src/os.cc
+        '400':
+          $ref: '#/components/responses/Error'
+
+  # ── BƯỚC 2 — CFG THEO HÀM ─────────────────────────────────────────────────
+
+  /projects/{project_id}/cfg:
+    post:
+      operationId: extractCfg
+      summary: ② Lấy CFG một hàm
+      description: |
+        **Bước 2** — sau khi đã warm (①).
+
+        Định danh hàm — **một trong** (ưu tiên từ trên):
+
+        | Cách | Khi nào dùng |
+        |------|--------------|
+        | `function_stable_id` (USR) | **Khuyến nghị** — overload, unique 100% |
+        | `func` | Tên unique, không overload |
+        | `func` + `signature` | Overload — không có USR |
+
+        Server resolve `source file` từ index → load `.ast` → CFG graph.
+        Sync — xong trả luôn.
+      tags: [Workflow]
+      security: [{ ApiKey: [] }]
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CfgRequest'
+            examples:
+              by_usr:
+                summary: Bằng USR (khuyến nghị, overload-safe)
+                value:
+                  function_stable_id: c:@N@fmt@N@v12@S@file@F@dup2#I#
+                  cfg_engine: custom
+                  cfg_coverage: branch
+              by_name:
+                summary: Bằng tên (không overload)
+                value:
+                  func: fmt::file::dup2
+                  cfg_engine: custom
+              by_signature:
+                summary: Overload — tên + signature
+                value:
+                  func: fmt::print
+                  signature: "(int)"
+                  cfg_engine: custom
+      responses:
+        '200':
+          description: CFG graph
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CfgResponse'
+              example:
+                function: fmt::file::dup2
+                signature: "(int, int)"
+                function_stable_id: c:@N@fmt@N@v12@S@file@F@dup2#I#
+                function_usr: c:@N@fmt@N@v12@S@file@F@dup2#I#
+                source_file: /input/fmt/src/os.cc
+                cfg:
+                  cfg_engine: custom
+                  coverage_kind: branch
+                  entry_node_id: 0
+                  exit_node_id: 7
+                  nodes:
+                    - { id: 0, kind: Entry, content: "" }
+                    - { id: 1, kind: Simple, content: "dup2(oldfd, newfd)" }
+                  edges:
+                    - { from: 0, to: 1, kind: Unconditional }
+        '404':
+          description: USR/func không tồn tại trong index
+          $ref: '#/components/responses/Error'
+        '409':
+          description: Chưa warm — gọi ① `/cache/warm` trước
+          $ref: '#/components/responses/Error'
+        '422':
+          description: |
+            Ambiguous — `func` khớp nhiều overload.
+            Gửi lại với `function_stable_id` hoặc `func` + `signature`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AmbiguousFunctionError'
+
+  # ── FULL ANALYSIS (tách biệt, không dùng cho CFG) ─────────────────────────
+
+  /parse:
+    post:
+      operationId: parseProject
+      summary: Parse full project — entities + index
+      description: |
+        Parse **toàn bộ** project, trả entities đầy đủ:
+        functions, classes, includes, macros, diagnostics + `index`.
+
+        **Không dùng** endpoint này để lấy CFG.
+        Dùng luồng `cache/warm` → `cfg` thay thế.
+
+        | Mode | Hành vi |
+        |------|---------|
+        | Sync (default) | Chờ xong → trả result luôn |
+        | `?async=true` | Trả `job_id` ngay → poll `GET /parse/jobs/{job_id}` |
+
+        Chỉ cần async khi project rất lớn (tránh HTTP timeout).
+      tags: [Analysis]
+      security: [{ ApiKey: [] }]
+      parameters:
+        - name: async
+          in: query
+          schema: { type: boolean, default: false }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ParseRequest'
+            example:
+              project_id: fmt
+      responses:
+        '200':
+          description: Parse xong — trả envelope đầy đủ
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ParseResponse'
+        '202':
+          description: Async job queued (chỉ khi async=true)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AsyncJobCreated'
+
+  /parse/jobs/{job_id}:
+    get:
+      operationId: getParseJob
+      summary: Poll async parse (chỉ khi POST /parse?async=true)
+      description: |
+        **Không dùng** cho luồng CFG.
+
+        Chỉ cần khi gọi `POST /parse?async=true` và job chạy quá lâu.
+        Sync parse (default) xong trả luôn — không cần endpoint này.
+      tags: [Analysis]
+      security: [{ ApiKey: [] }]
+      parameters:
+        - name: job_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStatus'
+
+components:
+
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+
+  parameters:
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      schema: { type: string, example: fmt }
+      description: Project ID — gateway route tới runtime đã bind VOL
+
+  responses:
+    Error:
+      description: Lỗi
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+
+    # ── Workflow ─────────────────────────────────────────────────────────────
+
+    WarmRequest:
+      type: object
+      description: Body rỗng `{}` = warm toàn project
+      properties:
+        files:
+          type: array
+          items: { type: string }
+          description: Subset file cần warm. Bỏ qua = toàn project.
+        force_cold:
+          type: boolean
+          default: false
+          description: Bỏ cache cũ, compile lại
+
+    WarmResponse:
+      type: object
+      properties:
+        project_id: { type: string }
+        warm_cold_state:
+          type: string
+          enum: [COLD_BOOTING, WARM_READY, STALE, FAILED]
+        ast_files:
+          type: array
+          description: 1 entry = 1 source file = 1 file .ast
+          items:
+            $ref: '#/components/schemas/AstCacheEntry'
+        index:
+          $ref: '#/components/schemas/FunctionIndex'
+
+    FunctionIndex:
+      type: object
+      description: Catalog hàm sau warm — dùng để chọn USR trước khi gọi `/cfg`
+      properties:
+        function_count: { type: integer }
+        functions:
+          type: array
+          items:
+            $ref: '#/components/schemas/FunctionIndexEntry'
+
+    FunctionIndexEntry:
+      type: object
+      required: [name, function_stable_id, source]
+      properties:
+        name:
+          type: string
+          description: Qualified name (có thể trùng khi overload)
+          example: fmt::print
+        signature:
+          type: string
+          description: Parameter list pretty-printed
+          example: "(int)"
+        function_stable_id:
+          type: string
+          description: Clang USR — **unique per overload**, dùng làm key chính
+          example: c:@N@fmt@F@print#I#
+        function_usr:
+          type: string
+          description: Alias của function_stable_id (Clang USR)
+        source:
+          type: string
+          description: Translation unit chứa overload này
+          example: src/format.cc
+        parameters:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              type: { type: string }
+
+    CfgRequest:
+      type: object
+      description: |
+        Định danh **một overload** cần CFG. Cần một trong:
+        - `function_stable_id` alone (khuyến nghị)
+        - `func` alone (không overload)
+        - `func` + `signature` (overload)
+      anyOf:
+        - required: [function_stable_id]
+        - required: [func]
+      properties:
+        function_stable_id:
+          type: string
+          description: |
+            Clang USR — unique per overload.
+            Lấy từ `index.functions[].function_stable_id` sau warm.
+          example: c:@N@fmt@N@v12@S@file@F@dup2#I#
+        func:
+          type: string
+          description: Qualified name. Trả 422 nếu khớp nhiều overload mà thiếu signature/USR.
+          example: fmt::file::dup2
+        signature:
+          type: string
+          description: Disambiguate overload khi dùng `func`. Ví dụ `"(int)"`, `"(fmt::string_view)"`
+          example: "(int, int)"
+        cfg_engine:
+            type: string
+            enum: [custom, clang]
+            default: custom
+        cfg_coverage:
+          type: string
+          enum: [branch, mcdc]
+          default: branch
+
+    CfgResponse:
+      type: object
+      required: [function, function_stable_id, cfg]
+      properties:
+        function: { type: string }
+        signature: { type: string }
+        function_stable_id:
+          type: string
+          description: Clang USR của overload đã build CFG
+        function_usr:
+          type: string
+          description: Alias USR (cùng giá trị function_stable_id)
+        source_file:
+          type: string
+          description: File .ast đã dùng (từ index)
+        cfg:
+          $ref: '#/components/schemas/Cfg'
+
+    ProjectStatus:
+      type: object
+      properties:
+        project_id: { type: string }
+        state:
+          type: string
+          enum: [COLD_BOOTING, WARM_READY, STALE, FAILED]
+        ast_cache_count: { type: integer }
+        compile_db_path: { type: string }
+        pch_path: { type: string }
+
+    AstCacheEntry:
+      type: object
+      properties:
+        source: { type: string }
+        ast_path: { type: string }
+        cache_valid: { type: boolean }
+        ast_uri:
+          type: string
+          format: uri
+          description: S3/MinIO URI (có sau async upload). Chi tiết qua GET /cache/ast/uri
+
+    AstUriResponse:
+      type: object
+      required: [project_id, source, ast_uri]
+      properties:
+        project_id: { type: string }
+        source:
+          type: string
+          description: Đường dẫn source file đã resolve
+          example: /input/fmt/src/os.cc
+        cache_key:
+          type: string
+          description: Key trong bucket ast-snapshots
+          example: os_cc_a1b2_def3
+        backend:
+          type: string
+          enum: [s3, local]
+          description: s3 = MinIO/S3; local = file:// khi chưa cấu hình S3
+        ast_uri:
+          type: string
+          format: uri
+          description: "s3://ast-snapshots/{project_id}/{cache_key}.ast"
+          example: s3://ast-snapshots/fmt/os_cc_a1b2_def3.ast
+        meta_uri:
+          type: string
+          format: uri
+          description: "s3://ast-snapshots/{project_id}/{cache_key}.ast.meta"
+        ast_presigned_url:
+          type: string
+          format: uri
+          description: HTTPS URL tải trực tiếp (MinIO/S3 presigned). Null nếu backend=local
+        meta_presigned_url:
+          type: string
+          format: uri
+        etag: { type: string }
+        size_bytes: { type: integer }
+        cache_valid: { type: boolean }
+        expires_in_sec:
+          type: integer
+          description: Thời hạn presigned URL (giây)
+          example: 3600
+
+    Cfg:
+      type: object
+      properties:
+        cfg_engine: { type: string, enum: [custom, clang] }
+        coverage_kind: { type: string, enum: [branch, mcdc] }
+        function: { type: string }
+        function_stable_id: { type: string, description: Clang USR }
+        function_usr: { type: string, description: Alias USR }
+        entry_node_id: { type: integer }
+        exit_node_id: { type: integer }
+        nodes:
+          type: array
+          items: { $ref: '#/components/schemas/CfgNode' }
+        edges:
+          type: array
+          items: { $ref: '#/components/schemas/CfgEdge' }
+        entry_block_id: { type: integer }
+        blocks:
+          type: array
+          items: { type: object }
+
+    CfgNode:
+      type: object
+      properties:
+        id: { type: integer }
+        kind: { type: string }
+        content: { type: string }
+        true_target: { type: integer }
+        false_target: { type: integer }
+        stable_id: { type: string }
+
+    CfgEdge:
+      type: object
+      properties:
+        from: { type: integer }
+        to: { type: integer }
+        kind: { type: string }
+
+    # ── Full parse (không liên quan CFG workflow) ────────────────────────────
+
+    ParseRequest:
+      type: object
+      required: [project_id]
+      description: |
+        Parse full project. **Không có `func`** — không dùng để lấy CFG.
+      properties:
+        project_id: { type: string, example: fmt }
+        files:
+          type: array
+          items: { type: string }
+          description: Subset file. Bỏ qua = toàn project.
+        force_cold: { type: boolean, default: false }
+        include_anonymous: { type: boolean, default: false }
+        compiler_flags:
+          type: array
+          items: { type: string }
+
+    ParseResponse:
+      type: object
+      required: [job_id, metadata, delivery, index, results]
+      properties:
+        job_id:
+          type: string
+          format: uuid
+          description: Audit ID — chỉ cần khi async poll
+        metadata:
+          type: object
+          properties:
+            schema_version: { type: string }
+            parser_version: { type: string }
+            warm_cold_state: { type: string }
+            duration_ms: { type: integer }
+        delivery:
+          type: object
+          properties:
+            mode: { type: string, enum: [inline, s3_uri] }
+            size_bytes: { type: integer }
+        index:
+          type: object
+          description: Catalog functions/classes — cùng data dùng cho bước ②
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              file: { type: string }
+              functions:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    stable_id: { type: string }
+
+    AsyncJobCreated:
+      type: object
+      properties:
+        job_id: { type: string, format: uuid }
+        project_id: { type: string }
+        status: { type: string, enum: [queued] }
+
+    JobStatus:
+      type: object
+      properties:
+        job_id: { type: string }
+        status: { type: string, enum: [queued, running, completed, failed] }
+        result: { $ref: '#/components/schemas/ParseResponse' }
+        error: { type: string }
+
+    AmbiguousFunctionError:
+      type: object
+      properties:
+        detail: { type: string, example: "Ambiguous func fmt::print — 2 overloads" }
+        func: { type: string }
+        candidates:
+          type: array
+          description: Danh sách overload khớp — chọn function_stable_id
+          items:
+            $ref: '#/components/schemas/FunctionIndexEntry'
+
+    Error:
+      type: object
+      properties:
+        detail: { type: string }

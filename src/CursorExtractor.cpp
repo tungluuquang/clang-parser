@@ -2,6 +2,7 @@
 
 #include "CFGBuilder.h"
 #include "SourceUtils.h"
+#include "StmtSerializer.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
@@ -56,7 +57,14 @@ public:
     attach_decl_usr(obj, decl);
     obj["name"] = name;
     obj["kind"] = llvm::isa<clang::TypeAliasDecl>(decl) ? "type_alias" : "typedef";
-    obj["underlying_type"] = decl->getUnderlyingType().getAsString();
+    clang::QualType underlying = decl->getUnderlyingType();
+    if (!underlying.isNull()) {
+      obj["underlying_type"] = underlying.getAsString();
+      clang::QualType canonical = underlying.getCanonicalType();
+      if (!canonical.isNull()) {
+        obj["underlying_canonical_type"] = canonical.getAsString();
+      }
+    }
     obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
     typedefs_.push_back(std::move(obj));
     return true;
@@ -108,7 +116,14 @@ public:
     obj["node_id"] = static_cast<int64_t>(registry_.id_for(decl));
     attach_decl_usr(obj, decl);
     obj["name"] = name;
-    obj["type"] = decl->getType().getAsString();
+    clang::QualType type = decl->getType();
+    if (!type.isNull()) {
+      obj["type"] = type.getAsString();
+      clang::QualType canonical = type.getCanonicalType();
+      if (!canonical.isNull()) {
+        obj["canonical_type"] = canonical.getAsString();
+      }
+    }
     obj["storage"] = decl->isStaticLocal() ? "static_local"
                        : decl->isStaticDataMember() ? "static_member"
                                                     : "global";
@@ -132,7 +147,14 @@ public:
     attach_decl_usr(func_obj, decl);
     func_obj["name"] = name;
     func_obj["kind"] = get_function_kind(decl);
-    func_obj["return_type"] = decl->getReturnType().getAsString();
+    clang::QualType ret_type = decl->getReturnType();
+    if (!ret_type.isNull()) {
+      func_obj["return_type"] = ret_type.getAsString();
+      clang::QualType canonical = ret_type.getCanonicalType();
+      if (!canonical.isNull()) {
+        func_obj["return_canonical_type"] = canonical.getAsString();
+      }
+    }
     func_obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
 
     if (const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(decl)) {
@@ -168,7 +190,14 @@ public:
       param_obj["node_id"] = static_cast<int64_t>(registry_.id_for(param));
       attach_decl_usr(param_obj, param);
       param_obj["name"] = param->getNameAsString();
-      param_obj["type"] = param->getType().getAsString();
+      clang::QualType type = param->getType();
+      if (!type.isNull()) {
+        param_obj["type"] = type.getAsString();
+        clang::QualType canonical = type.getCanonicalType();
+        if (!canonical.isNull()) {
+          param_obj["canonical_type"] = canonical.getAsString();
+        }
+      }
       param_obj["location"] = location_to_json(ctx_, param->getBeginLoc(), param->getEndLoc());
       if (param->hasDefaultArg()) {
         std::string default_text;
@@ -190,6 +219,14 @@ public:
         write_cfg_file(*cfg, decl->getQualifiedNameAsString(), context_.cfg_output_dir);
       }
       func_obj["cfg"] = std::move(*cfg);
+    }
+
+    if (context_.full_ast && decl->hasBody() &&
+        context_.should_build_cfg_for(name)) {
+      // Full-AST mode: serialize the complete body subtree (unbounded depth).
+      constexpr int kFullAstDepth = 512;
+      func_obj["body"] =
+          serialize_stmt(ctx_, decl->getBody(), registry_, policy_, 0, kFullAstDepth);
     }
 
     functions_.push_back(std::move(func_obj));
@@ -230,7 +267,14 @@ public:
       field_obj["node_id"] = static_cast<int64_t>(registry_.id_for(field));
       attach_decl_usr(field_obj, field);
       field_obj["name"] = field->getNameAsString();
-      field_obj["type"] = field->getType().getAsString();
+      clang::QualType type = field->getType();
+      if (!type.isNull()) {
+        field_obj["type"] = type.getAsString();
+        clang::QualType canonical = type.getCanonicalType();
+        if (!canonical.isNull()) {
+          field_obj["canonical_type"] = canonical.getAsString();
+        }
+      }
       field_obj["location"] = location_to_json(ctx_, field->getBeginLoc(), field->getEndLoc());
       fields_arr.push_back(std::move(field_obj));
     }

@@ -16,6 +16,7 @@ struct CacheMeta {
   std::string pch_hash;
   std::string parser_version;
   std::string s3_etag;
+  std::string environment_id;
 };
 
 struct FailedCacheRecord {
@@ -33,7 +34,8 @@ bool get_file_mtime(llvm::StringRef path, int64_t &mtime_out);
 bool is_cache_valid(llvm::StringRef source_path, llvm::StringRef cache_path,
                     llvm::StringRef command_hash,
                     llvm::StringRef pch_hash = {},
-                    llvm::StringRef parser_version = {});
+                    llvm::StringRef parser_version = {},
+                    llvm::StringRef environment_id = {});
 bool is_failed_cache_valid(llvm::StringRef source_path, llvm::StringRef failed_path,
                            llvm::StringRef command_hash);
 

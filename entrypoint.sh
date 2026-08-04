@@ -119,16 +119,61 @@ collect_smart_include_dirs() {
     printf '%s\n' "${dirs[@]}" | sort -u
 }
 
+collect_files_from_compile_db() {
+    local compile_db_dir="$1"
+    local project_root="$2"
+    python3 - "$compile_db_dir/compile_commands.json" "$project_root" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+db_path = Path(sys.argv[1])
+project_root = Path(sys.argv[2]).resolve()
+entries = json.loads(db_path.read_text())
+files = set()
+for entry in entries:
+    source = entry.get("file")
+    if not source:
+        continue
+    path = Path(source).resolve()
+    try:
+        path.relative_to(project_root)
+    except ValueError:
+        continue
+    if path.suffix.lower() not in {".c", ".cc", ".cpp", ".cxx"}:
+        continue
+    files.add(str(path))
+
+for path in sorted(files):
+    print(path)
+PY
+}
+
 if [ -d "$PROJECT_PATH" ]; then
-    mapfile -t FILES < <(find "$PROJECT_PATH" \
-        -type f \( -name "*.cpp" -o -name "*.cc" -o -name "*.cxx" \
-                   -o -name "*.c" -o -name "*.h" -o -name "*.hpp" \) \
-        -not -path "*/build/*" \
-        -not -path "*/.git/*" \
-        -not -name "CMakeCCompilerId.c" \
-        -not -name "CMakeCXXCompilerId.cpp" \
-        | sort)
     PROJECT_DIR="$PROJECT_PATH"
+    COMPILE_COMMANDS_DIR=""
+    if [ -f "$PROJECT_DIR/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$PROJECT_DIR"
+    elif [ -f "$PROJECT_DIR/build/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$PROJECT_DIR/build"
+    elif [ -f "$(dirname "$PROJECT_DIR")/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$(dirname "$PROJECT_DIR")"
+    elif [ -f "$(dirname "$PROJECT_DIR")/build/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$(dirname "$PROJECT_DIR")/build"
+    fi
+
+    if [ -n "$COMPILE_COMMANDS_DIR" ]; then
+        mapfile -t FILES < <(collect_files_from_compile_db "$COMPILE_COMMANDS_DIR" "$PROJECT_DIR")
+    else
+        mapfile -t FILES < <(find "$PROJECT_PATH" \
+            -type f \( -name "*.cpp" -o -name "*.cc" -o -name "*.cxx" \
+                       -o -name "*.c" -o -name "*.h" -o -name "*.hpp" \) \
+            -not -path "*/build/*" \
+            -not -path "*/.git/*" \
+            -not -name "CMakeCCompilerId.c" \
+            -not -name "CMakeCXXCompilerId.cpp" \
+            | sort)
+    fi
     mapfile -t INC_DIRS < <(collect_smart_include_dirs "$PROJECT_DIR")
 else
     FILES=("$PROJECT_PATH")
@@ -150,15 +195,17 @@ for dir in "${INC_DIRS[@]}"; do
     INC_FLAGS+=("-I$dir")
 done
 
-COMPILE_COMMANDS_DIR=""
-if [ -f "$PROJECT_DIR/compile_commands.json" ]; then
-    COMPILE_COMMANDS_DIR="$PROJECT_DIR"
-elif [ -f "$PROJECT_DIR/build/compile_commands.json" ]; then
-    COMPILE_COMMANDS_DIR="$PROJECT_DIR/build"
-elif [ -f "$(dirname "$PROJECT_DIR")/compile_commands.json" ]; then
-    COMPILE_COMMANDS_DIR="$(dirname "$PROJECT_DIR")"
-elif [ -f "$(dirname "$PROJECT_DIR")/build/compile_commands.json" ]; then
-    COMPILE_COMMANDS_DIR="$(dirname "$PROJECT_DIR")/build"
+if [ -z "${COMPILE_COMMANDS_DIR:-}" ]; then
+    COMPILE_COMMANDS_DIR=""
+    if [ -f "$PROJECT_DIR/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$PROJECT_DIR"
+    elif [ -f "$PROJECT_DIR/build/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$PROJECT_DIR/build"
+    elif [ -f "$(dirname "$PROJECT_DIR")/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$(dirname "$PROJECT_DIR")"
+    elif [ -f "$(dirname "$PROJECT_DIR")/build/compile_commands.json" ]; then
+        COMPILE_COMMANDS_DIR="$(dirname "$PROJECT_DIR")/build"
+    fi
 fi
 
 set +e

@@ -3,16 +3,18 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 
-from parser_runtime.models import CFGRequest, ParseRequest
+from parser_runtime.models import CfgRequest, LegacyCfgRequest, ParseRequest, WarmRequest
 
+from .auth import require_project_auth
 from .config import GatewayConfig
 from .job_queue import JobQueue, JobStatus, ParseJob
 from .models import GatewayParseRequest, GatewayParseResponse, JobStatusResponse, RuntimeRegisterRequest
 from .proxy import RuntimeProxy
+from .rate_limiter import check_rate_limit
 from .registry import RuntimeRegistry
 from .sandbox import SandboxError, resolve_project_path, validate_optional_files, validate_project_id
 
@@ -61,10 +63,37 @@ def _build_runtime_request(request: GatewayParseRequest) -> ParseRequest:
         force_cold=request.force_cold,
         include_anonymous=request.include_anonymous,
         compiler_flags=request.compiler_flags,
+        cfg_engine=request.cfg_engine,
+        cfg_coverage=request.cfg_coverage,
+    )
+
+
+def _resolve_warm_request(request: WarmRequest) -> WarmRequest:
+    project_path = resolve_project_path(request.project_path, config.vol_root)
+    files = validate_optional_files(request.files, config.vol_root)
+    return WarmRequest(
+        project_path=project_path,
+        files=files,
+        force_cold=request.force_cold,
+        compiler_flags=request.compiler_flags,
+    )
+
+
+def _resolve_cfg_request(request: CfgRequest) -> CfgRequest:
+    project_path = resolve_project_path(request.project_path, config.vol_root)
+    files = validate_optional_files(request.files, config.vol_root)
+    return CfgRequest(
+        project_path=project_path,
+        files=files,
+        func=request.func,
+        cfg_engine=request.cfg_engine,
+        cfg_coverage=request.cfg_coverage,
+        compiler_flags=request.compiler_flags,
     )
 
 
 def _run_job_sync(job: ParseJob) -> None:
+    job_queue.update(job.job_id, status=JobStatus.QUEUED)
     job_queue.update(job.job_id, status=JobStatus.RUNNING)
     try:
         runtime_url, _ = _resolve_runtime(job.project_id)
@@ -94,6 +123,7 @@ app = FastAPI(
     version="1.0.0",
     description="Ingress router for per-project parser runtimes (Phase 1)",
     lifespan=lifespan,
+    dependencies=[Depends(check_rate_limit)],
 )
 
 
@@ -162,15 +192,90 @@ def runtime_heartbeat(request: RuntimeRegisterRequest, api_key: Optional[str] = 
     return {"status": "ok"}
 
 
-@app.get("/projects/{project_id}/status", dependencies=[Depends(require_api_key)])
+@app.get("/projects/{project_id}/status", dependencies=[Depends(require_project_auth)])
 async def project_status(project_id: str) -> dict[str, Any]:
     runtime_url, routed_by = _resolve_runtime(project_id)
-    status = await proxy.status(runtime_url)
-    status["gateway"] = {"runtime_url": runtime_url, "routed_by": routed_by}
-    return status
+    status_data = await proxy.status(runtime_url)
+    status_data["gateway"] = {"runtime_url": runtime_url, "routed_by": routed_by}
+    return status_data
 
 
-@app.post("/parse", dependencies=[Depends(require_api_key)])
+@app.post("/projects/{project_id}/cache/warm", dependencies=[Depends(require_project_auth)])
+async def warm_project_cache(project_id: str, request: WarmRequest) -> dict[str, Any]:
+    runtime_url, routed_by = _resolve_runtime(project_id)
+    runtime_request = _resolve_warm_request(request)
+    try:
+        result = await proxy.warm_cache(runtime_url, runtime_request)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=exc.response.text) from exc
+    except httpx.RequestError as exc:
+        registry.mark_unhealthy(runtime_url)
+        raise HTTPException(status_code=503, detail=f"Runtime unreachable: {exc}") from exc
+
+    return {
+        **result,
+        "runtime_url": runtime_url,
+        "routed_by": routed_by,
+    }
+
+
+@app.post("/projects/{project_id}/cfg", dependencies=[Depends(require_project_auth)])
+async def extract_project_cfg(project_id: str, request: CfgRequest) -> dict[str, Any]:
+    runtime_url, routed_by = _resolve_runtime(project_id)
+    runtime_request = _resolve_cfg_request(request)
+    try:
+        result = await proxy.extract_cfg(runtime_url, runtime_request)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=exc.response.text) from exc
+    except httpx.RequestError as exc:
+        registry.mark_unhealthy(runtime_url)
+        raise HTTPException(status_code=503, detail=f"Runtime unreachable: {exc}") from exc
+
+    return {
+        **result,
+        "runtime_url": runtime_url,
+        "routed_by": routed_by,
+    }
+
+
+@app.get("/projects/{project_id}/symbols/{stable_id}", dependencies=[Depends(require_project_auth)])
+async def get_project_symbol(project_id: str, stable_id: str) -> dict[str, Any]:
+    """Return a single parsed function symbol by stable_id.
+
+    Reads from the runtime's in-memory SymbolIndex — no re-parse triggered.
+    Requires a prior POST /parse or POST /cfg to have populated the index.
+    """
+    runtime_url, routed_by = _resolve_runtime(project_id)
+    try:
+        result = await proxy.get_symbol(runtime_url, stable_id)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=exc.response.text) from exc
+    except httpx.RequestError as exc:
+        registry.mark_unhealthy(runtime_url)
+        raise HTTPException(status_code=503, detail=f"Runtime unreachable: {exc}") from exc
+    return {**result, "runtime_url": runtime_url, "routed_by": routed_by}
+
+
+@app.get("/projects/{project_id}/cfg/{stable_id}", dependencies=[Depends(require_project_auth)])
+async def get_project_cfg_by_id(project_id: str, stable_id: str) -> dict[str, Any]:
+    """Return the CFG for a function by stable_id.
+
+    Reads from the cached cfg.json of the most recent job that parsed this
+    function — no re-parse triggered.  stable_id is available in the index
+    returned by POST /parse.
+    """
+    runtime_url, routed_by = _resolve_runtime(project_id)
+    try:
+        result = await proxy.get_cfg_by_id(runtime_url, stable_id)
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(status_code=exc.response.status_code, detail=exc.response.text) from exc
+    except httpx.RequestError as exc:
+        registry.mark_unhealthy(runtime_url)
+        raise HTTPException(status_code=503, detail=f"Runtime unreachable: {exc}") from exc
+    return {**result, "runtime_url": runtime_url, "routed_by": routed_by}
+
+
+@app.post("/parse", dependencies=[Depends(require_project_auth)])
 async def parse_project(
     request: GatewayParseRequest,
     async_mode: bool = Query(False, alias="async"),
@@ -185,13 +290,16 @@ async def parse_project(
         )
         submitted_status = job.status.value
         job_queue.submit(job, _run_job_sync)
-        return {
-            "job_id": job.job_id,
-            "project_id": request.project_id,
-            "status": submitted_status,
-            "runtime_url": runtime_url,
-            "routed_by": routed_by,
-        }
+        return JSONResponse(
+            status_code=status.HTTP_202_ACCEPTED,
+            content={
+                "job_id": job.job_id,
+                "project_id": request.project_id,
+                "status": submitted_status,
+                "runtime_url": runtime_url,
+                "routed_by": routed_by,
+            },
+        )
 
     try:
         result = await proxy.parse(runtime_url, runtime_request)
@@ -208,7 +316,7 @@ async def parse_project(
     }
 
 
-@app.get("/parse/jobs/{job_id}", response_model=JobStatusResponse, dependencies=[Depends(require_api_key)])
+@app.get("/parse/jobs/{job_id}", response_model=JobStatusResponse, dependencies=[Depends(require_project_auth)])
 def get_parse_job(job_id: str) -> JobStatusResponse:
     job = job_queue.get(job_id)
     if not job:
@@ -217,11 +325,11 @@ def get_parse_job(job_id: str) -> JobStatusResponse:
     return JobStatusResponse(**payload)
 
 
-@app.post("/api/cfg", dependencies=[Depends(require_api_key)])
-async def get_cfg(request: CFGRequest, project_id: str = Query(...)) -> dict[str, Any]:
+@app.post("/api/cfg", dependencies=[Depends(require_project_auth)])
+async def get_cfg(request: LegacyCfgRequest, project_id: str = Query(...)) -> dict[str, Any]:
     runtime_url, _ = _resolve_runtime(project_id)
     project_path = resolve_project_path(request.file_path, config.vol_root)
-    runtime_request = CFGRequest(file_path=project_path, func_name=request.func_name)
+    runtime_request = LegacyCfgRequest(file_path=project_path, func_name=request.func_name)
     try:
         return await proxy.cfg(runtime_url, runtime_request)
     except httpx.HTTPStatusError as exc:

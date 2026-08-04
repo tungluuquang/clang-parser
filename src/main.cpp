@@ -4,6 +4,7 @@
 #include "CompilationService.h"
 #include "JSONSerializer.h"
 #include "OutputIndex.h"
+#include "OutputWriter.h"
 #include "ParserContext.h"
 
 #include "clang/Tooling/CommonOptionsParser.h"
@@ -56,12 +57,16 @@ int main(int argc, const char **argv) {
   metadata["parser_version"] = context.parser_version;
   metadata["project_id"] = context.project_id;
   metadata["llvm_version"] = context.llvm_version;
+  metadata["environment_id"] = context.environment_id;
   metadata["timestamp"] = utc_timestamp();
   metadata["duration_ms"] = static_cast<int64_t>(duration_ms.count());
   metadata["files_parsed"] = static_cast<int64_t>(context.results.size());
   metadata["errors"] = static_cast<int64_t>(context.errors.errors().size());
   metadata["target_function"] = context.target_function;
   metadata["cfg_all"] = context.cfg_all;
+  metadata["cfg_engine"] = context.cfg_engine;
+  metadata["cfg_coverage"] = context.cfg_coverage;
+  metadata["full_ast"] = context.full_ast;
 
   llvm::json::Array enabled_extractors;
   for (const auto &name : context.enabled_extractors) {
@@ -81,14 +86,30 @@ int main(int argc, const char **argv) {
   }
   metadata["source_files"] = std::move(source_files);
 
-  llvm::json::Object index = parser::build_output_index(context, metadata);
-  parser::write_output_index(context, metadata);
+  // ── Output: separated files (preferred) or stdout envelope (fallback) ──
+  if (!context.output_dir.empty()) {
+    // Separated-output mode: write named artifact files into output_dir.
+    // Each concern gets its own file: symbols.json, cfg.json, diagnostics.json,
+    // includes.json, macros.json, metadata.json, index.json
+    parser::write_separated_outputs(context, metadata, context.output_dir);
+    // Emit a compact status line to stdout so the caller can sanity-check
+    llvm::json::Object status;
+    status["ok"] = (result == 0);
+    status["output_dir"] = context.output_dir;
+    status["files_parsed"] = static_cast<int64_t>(context.results.size());
+    std::cout << parser::serialize_pretty(llvm::json::Value(std::move(status))) << "\n";
+  } else {
+    // Legacy stdout-envelope mode (used by integration tests & manual runs)
+    llvm::json::Object index = parser::build_output_index(context, metadata);
+    parser::write_output_index(context, metadata);
 
-  llvm::json::Object envelope;
-  envelope["metadata"] = llvm::json::Object(metadata);
-  envelope["index"] = std::move(index);
-  envelope["results"] = std::move(context.results);
+    llvm::json::Object envelope;
+    envelope["metadata"] = llvm::json::Object(metadata);
+    envelope["index"] = std::move(index);
+    envelope["results"] = std::move(context.results);
 
-  std::cout << parser::serialize_pretty(llvm::json::Value(std::move(envelope))) << "\n";
+    std::cout << parser::serialize_pretty(llvm::json::Value(std::move(envelope))) << "\n";
+  }
+
   return result;
 }

@@ -113,6 +113,61 @@ Proxies runtime status with gateway routing info.
 
 ---
 
+### Workflow (recommended)
+
+#### `POST /projects/{project_id}/cache/warm`
+
+Phase A — compile and persist `.ast` cache without CFG extraction.
+
+```json
+{
+  "project_path": "/input/fixtures/sample/sample.cpp",
+  "files": null,
+  "force_cold": false
+}
+```
+
+```json
+{
+  "project_id": "default",
+  "warm_cold_state": "WARM_READY",
+  "ast_files": [
+    { "source": "/input/fixtures/sample/sample.cpp", "ast_path": "...", "cache_valid": true }
+  ],
+  "runtime_url": "http://runtime:8000",
+  "routed_by": "explicit"
+}
+```
+
+#### `POST /projects/{project_id}/cfg`
+
+Phase B — load cached AST and return CFG for one function. Requires warm cache (returns `409` on cache miss).
+
+```json
+{
+  "project_path": "/input/fixtures/sample/sample.cpp",
+  "func": "distance",
+  "cfg_engine": "custom",
+  "cfg_coverage": "branch"
+}
+```
+
+```json
+{
+  "job_id": "uuid",
+  "function": "distance",
+  "function_stable_id": "...",
+  "cfg": { "cfg_engine": "custom", "nodes": [], "edges": [] },
+  "runtime_url": "http://runtime:8000",
+  "routed_by": "explicit"
+}
+```
+
+`cfg_engine`: `custom` (default on `/cfg`) or `clang`.  
+`cfg_coverage`: `branch` (default) or `mcdc` — only applies to `custom`.
+
+---
+
 ### Legacy CFG
 
 #### `POST /api/cfg?project_id=default`
@@ -196,6 +251,18 @@ Base URL: `http://runtime:8000` (internal) or `http://localhost:8000` (dev)
 
 ---
 
+### Workflow
+
+#### `POST /cache/warm`
+
+Internal counterpart to gateway `POST /projects/{id}/cache/warm`.
+
+#### `POST /cfg`
+
+Internal counterpart to gateway `POST /projects/{id}/cfg`. Returns `409` when AST cache is missing.
+
+---
+
 ### Parse
 
 #### `POST /parse`
@@ -232,5 +299,6 @@ Returns the CFG object directly (not the full envelope).
 |------|-------|
 | 400 | Invalid `project_id`, sandbox violation (`project_path` outside `VOL_ROOT`) |
 | 401 | Missing or invalid `X-API-Key` |
-| 404 | Unknown `project_id`, runtime, or job |
+| 404 | Unknown `project_id`, runtime, job, or function |
+| 409 | CFG requested before AST cache warm |
 | 503 | No healthy runtime, runtime unreachable |

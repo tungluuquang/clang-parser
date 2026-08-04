@@ -88,11 +88,12 @@ class ArtStorage:
         return f"file://{self.local_root / bucket / key}"
 
     def _upload_local(self, bucket: str, key: str, source: Path) -> UploadResult:
-        target = self.local_root / bucket / key
+        artifact_root = Path(os.environ.get("VOL_ROOT", "/input")) / "artifacts"
+        target = artifact_root / bucket / key
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
         return UploadResult(
-            uri=self._local_uri(bucket, key),
+            uri=f"file://{target.resolve()}",
             etag=self._etag_for_file(source),
             size_bytes=source.stat().st_size,
             backend="local",
@@ -108,14 +109,15 @@ class ArtStorage:
 
         client.upload_file(str(source), bucket, key)
         head = client.head_object(Bucket=bucket, Key=key)
-        endpoint = self.endpoint_url or os.environ.get("S3_ENDPOINT_URL") or "s3.amazonaws.com"
-        scheme = "s3"
-        if endpoint.startswith("http"):
-            parsed = urlparse(endpoint)
-            scheme = f"s3://{parsed.netloc}"
-        else:
-            scheme = f"s3://{bucket}"
-        uri = f"s3://{bucket}/{key}"
+        try:
+            uri = client.generate_presigned_url(
+                ClientMethod="get_object",
+                Params={"Bucket": bucket, "Key": key},
+                ExpiresIn=int(os.environ.get("S3_PRESIGNED_TTL_SEC", "86400")),
+            )
+        except Exception as exc:
+            logger.warning("Failed to generate pre-signed URL for %s/%s: %s. Using raw s3 URI.", bucket, key, exc)
+            uri = f"s3://{bucket}/{key}"
         return UploadResult(
             uri=uri,
             etag=head.get("ETag", "").strip('"'),

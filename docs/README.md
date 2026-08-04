@@ -12,8 +12,11 @@ C++ program analysis stack built on **LLVM 18 LibTooling**, with a layered gatew
 
 | Document | Description |
 |----------|-------------|
+| [**Features & cách chạy**](features-and-usage.md) | Tổng hợp tính năng đã implement + lệnh chạy |
 | [Building](building.md) | Compile the C++ binary, Docker images, and run tests |
 | [Architecture](architecture.md) | System design, implementation phases, and module map |
+| [**Báo cáo Parser (presentation)**](bao-cao-parser.md) | Tài liệu đầy đủ để báo cáo/bảo vệ phần Parser với giảng viên |
+| [**Script thuyết trình Parser**](script-thuyet-trinh-parser.md) | 2 script: tổng quan 7 bước + chi tiết ①–⑰ (Clang, output chuẩn) |
 | [Usage](usage.md) | CLI, batch mode, Docker Compose, and API workflows |
 | [API Reference](api.md) | Gateway and Runtime HTTP endpoints |
 | [Configuration](configuration.md) | Environment variables, cache layout, and schemas |

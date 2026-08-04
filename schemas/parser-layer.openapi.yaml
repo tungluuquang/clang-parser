@@ -1,0 +1,10 @@
+# → schemas/openapi.yaml (v1.5.0)
+#
+# Overload: dùng function_stable_id (Clang USR) từ index sau warm
+#
+# Luồng CFG:
+#   ① POST /projects/{id}/cache/warm  → index.functions[].function_stable_id
+#   ② POST /projects/{id}/cfg       → { function_stable_id } | { func + signature }
+#
+# Cache: GET /status, GET /cache/ast/uri
+# Analysis: POST /parse, GET /parse/jobs/{job_id}

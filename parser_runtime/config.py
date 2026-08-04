@@ -13,6 +13,7 @@ class RuntimeConfig:
     schema_version: str = "1.0"
     parser_version: str = "1.4.0"
     enable_pch: bool = True
+    environment_id: str = ""
 
     @property
     def ast_dir(self) -> Path:
@@ -50,6 +51,7 @@ class RuntimeConfig:
         parser_binary = Path(os.environ.get("PARSER_BINARY", "/app/clang_parser"))
         threshold = int(os.environ.get("INLINE_THRESHOLD_BYTES", str(5 * 1024 * 1024)))
         enable_pch = os.environ.get("ENABLE_PCH", "true").lower() in ("1", "true", "yes")
+        environment_id = os.environ.get("ENVIRONMENT_ID", "")
         return cls(
             project_id=project_id,
             vol_root=vol_root,
@@ -57,4 +59,5 @@ class RuntimeConfig:
             parser_binary=parser_binary,
             inline_threshold_bytes=threshold,
             enable_pch=enable_pch,
+            environment_id=environment_id,
         )

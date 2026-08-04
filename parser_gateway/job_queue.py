@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 import uuid
@@ -7,6 +8,7 @@ from typing import Any, Callable, Optional
 
 
 class JobStatus(str, Enum):
+    SUBMITTED = "submitted"
     QUEUED = "queued"
     RUNNING = "running"
     COMPLETED = "completed"
@@ -30,13 +32,30 @@ class JobQueue:
     def __init__(self) -> None:
         self._jobs: dict[str, ParseJob] = {}
         self._lock = threading.RLock()
+        self.ttl_sec = int(os.environ.get("JOB_TTL_SEC", "86400"))  # 24 hours default
+        self._shutdown = False
+        self._ttl_thread = threading.Thread(target=self._eviction_loop, daemon=True)
+        self._ttl_thread.start()
+
+    def _eviction_loop(self) -> None:
+        while not self._shutdown:
+            time.sleep(60)  # Check every 60 seconds
+            now = time.time()
+            with self._lock:
+                to_delete = []
+                for job_id, job in self._jobs.items():
+                    if job.status in (JobStatus.COMPLETED, JobStatus.FAILED):
+                        if now - job.updated_at > self.ttl_sec:
+                            to_delete.append(job_id)
+                for job_id in to_delete:
+                    del self._jobs[job_id]
 
     def create(self, project_id: str, request: dict[str, Any]) -> ParseJob:
         now = time.time()
         job = ParseJob(
             job_id=str(uuid.uuid4()),
             project_id=project_id,
-            status=JobStatus.QUEUED,
+            status=JobStatus.SUBMITTED,
             created_at=now,
             updated_at=now,
             request=request,

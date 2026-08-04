@@ -41,6 +41,16 @@
       "type": "array",
       "items": { "type": "string" },
       "description": "Extra compiler flags appended after -- when compile_commands.json is absent"
+    },
+    "cfg_engine": {
+      "type": "string",
+      "enum": ["akautauto", "clang"],
+      "description": "CFG builder engine; defaults to clang when omitted"
+    },
+    "cfg_coverage": {
+      "type": "string",
+      "enum": ["branch", "mcdc"],
+      "description": "AKAUTAUTO coverage shape; only used when cfg_engine=akautauto"
     }
   },
   "additionalProperties": false

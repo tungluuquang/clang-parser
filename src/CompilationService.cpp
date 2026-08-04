@@ -138,12 +138,17 @@ bool CompilationService::ensure_ast_cache(clang::tooling::CompilationDatabase &c
   std::string command_hash = command_hash_from_args(compile_args);
 
   std::string ast_filename = cache_filename(source_path, command_hash);
-  std::string ast_path = context_.cache_dir + "/" + ast_filename;
+  // Absolute cache path: the frontend -o for the .ast resolves relative paths
+  // against a different cwd inside ClangTool, so a relative cache-dir silently
+  // produced no .ast file (only .meta). Canonicalize here.
+  llvm::SmallString<256> cache_abs(context_.cache_dir);
+  llvm::sys::fs::make_absolute(cache_abs);
+  std::string ast_path = std::string(cache_abs) + "/" + ast_filename;
   std::string failed_path = failed_path_for(ast_path);
   ast_path_out = ast_path;
 
   if (is_cache_valid(source_path, ast_path, command_hash, context_.pch_hash,
-                     context_.parser_version)) {
+                     context_.parser_version, context_.environment_id)) {
     return true;
   }
 
@@ -222,6 +227,7 @@ bool CompilationService::ensure_ast_cache(clang::tooling::CompilationDatabase &c
   meta.command_hash = command_hash;
   meta.pch_hash = context_.pch_hash;
   meta.parser_version = context_.parser_version;
+  meta.environment_id = context_.environment_id;
   get_file_mtime(source_path, meta.source_mtime);
   write_cache_meta(meta_path_for(ast_path), meta);
   return true;
