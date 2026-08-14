@@ -132,11 +132,13 @@ def autogen_for_type(type_name: str, type_kind: str) -> dict[str, Any] | None:
 
 
 def enrich_symbol(symbol: dict[str, Any], *, with_autogen: bool) -> dict[str, Any]:
-    type_name = symbol.get("type", "")
-    type_kind = classify_type_kind(type_name)
-    out = {**symbol, "type_kind": type_kind}
-    if with_autogen:
-        autogen = autogen_for_type(type_name, type_kind)
+    out = {**symbol}
+    # Prefer C++/AST-derived classification & candidates (Approach B); fall back
+    # to string heuristics only when the parser did not provide them.
+    if not out.get("type_kind"):
+        out["type_kind"] = classify_type_kind(symbol.get("type", ""))
+    if with_autogen and not out.get("autogen"):
+        autogen = autogen_for_type(symbol.get("type", ""), out["type_kind"])
         if autogen:
             out["autogen"] = autogen
     return out
@@ -147,11 +149,11 @@ def enrich_signature(signature: dict[str, Any], *, with_autogen: bool) -> dict[s
     for param in signature.get("parameters", []):
         if not isinstance(param, dict):
             continue
-        type_name = param.get("type", "")
-        type_kind = classify_type_kind(type_name)
-        entry = {**param, "type_kind": type_kind}
-        if with_autogen:
-            autogen = autogen_for_type(type_name, type_kind)
+        entry = {**param}
+        if not entry.get("type_kind"):
+            entry["type_kind"] = classify_type_kind(param.get("type", ""))
+        if with_autogen and not entry.get("autogen"):
+            autogen = autogen_for_type(param.get("type", ""), entry["type_kind"])
             if autogen:
                 entry["autogen"] = autogen
         params.append(entry)

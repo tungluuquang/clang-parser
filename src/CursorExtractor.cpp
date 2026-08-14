@@ -3,6 +3,7 @@
 #include "CFGBuilder.h"
 #include "SourceUtils.h"
 #include "StmtSerializer.h"
+#include "TypeAutogen.h"
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/DeclCXX.h"
@@ -98,7 +99,111 @@ public:
     obj["kind"] = "class_template";
     obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
     templates_.push_back(std::move(obj));
+    emit_instantiated_members(decl);
     return true;
+  }
+
+  // Mức 2: for a user class template, emit the members of its (implicitly)
+  // instantiated specializations so a fully-substituted method such as
+  // `demo::Stack<double>::push(const double&)` is surfaced (instead of only the
+  // primary template's `push(const T&)`). Types are read from the specialization
+  // so template params are replaced by the concrete args.
+  void emit_instantiated_members(clang::ClassTemplateDecl *decl) {
+    for (clang::ClassTemplateSpecializationDecl *spec : decl->specializations()) {
+      if (!is_user_location(ctx_, spec->getPointOfInstantiation()) &&
+          !is_user_location(ctx_, spec->getLocation())) {
+        continue;
+      }
+      const clang::CXXRecordDecl *def = spec->getDefinition();
+      if (!def) {
+        continue;
+      }
+      std::string owner = spec->getQualifiedNameAsString();
+      llvm::json::Array raw_cls_args =
+          template_args_from_array(spec->getTemplateArgs().asArray(), policy_);
+      const bool have_cls_args = !raw_cls_args.empty();
+      if (have_cls_args) {
+        // Append the concrete args so the owner reads `demo::Stack<double>`.
+        std::string args_str;
+        for (const llvm::json::Value &v : raw_cls_args) {
+          if (!args_str.empty()) {
+            args_str += ",";
+          }
+          if (auto s = v.getAsString()) {
+            args_str += s->str();
+          }
+        }
+        owner += "<" + args_str + ">";
+      }
+      llvm::json::Value cls_args_value = llvm::json::Value(std::move(raw_cls_args));
+      for (const clang::Decl *member : def->decls()) {
+        const auto *method = llvm::dyn_cast<clang::CXXMethodDecl>(member);
+        if (!method || !method->isThisDeclarationADefinition()) {
+          continue;
+        }
+        llvm::json::Object fo;
+        fo["node_id"] = static_cast<int64_t>(registry_.id_for(method));
+        attach_decl_usr(fo, method);
+        std::string name = owner + "::" + method->getNameAsString();
+        fo["name"] = name;
+        fo["kind"] = get_function_kind(method);
+        fo["instantiated_member"] = true;
+
+        clang::QualType ret = method->getReturnType();
+        if (!ret.isNull()) {
+          fo["return_type"] = ret.getAsString();
+          clang::QualType rcan = ret.getCanonicalType();
+          if (!rcan.isNull()) {
+            fo["return_canonical_type"] = rcan.getAsString();
+          }
+          fo["return_type_kind"] = type_kind_for(ret);
+          llvm::json::Array rt = template_args_for(ret, policy_);
+          if (!rt.empty()) {
+            fo["return_template_args"] = std::move(rt);
+          }
+        }
+        llvm::json::Array params;
+        for (unsigned i = 0; i < method->getNumParams(); ++i) {
+          const clang::ParmVarDecl *param = method->getParamDecl(i);
+          if (!param) {
+            continue;
+          }
+          llvm::json::Object po;
+          po["name"] = param->getNameAsString();
+          clang::QualType pt = param->getType();
+          if (!pt.isNull()) {
+            po["type"] = pt.getAsString();
+            clang::QualType pcan = pt.getCanonicalType();
+            if (!pcan.isNull()) {
+              po["canonical_type"] = pcan.getAsString();
+            }
+            po["type_kind"] = type_kind_for(pt);
+            llvm::json::Array pa = template_args_for(pt, policy_);
+            if (!pa.empty()) {
+              po["template_args"] = std::move(pa);
+            }
+          }
+          params.push_back(std::move(po));
+        }
+        fo["parameters"] = std::move(params);
+        if (have_cls_args) {
+          fo["class_template_args"] = cls_args_value;
+        }
+        llvm::json::Array attrs;
+        if (method->isStatic()) attrs.push_back("static");
+        if (method->isVirtual()) attrs.push_back("virtual");
+        if (method->isPureVirtual()) attrs.push_back("pure");
+        if (method->isConst()) attrs.push_back("const");
+        if (method->getAccess() == clang::AS_public) attrs.push_back("public");
+        else if (method->getAccess() == clang::AS_protected) attrs.push_back("protected");
+        else if (method->getAccess() == clang::AS_private) attrs.push_back("private");
+        if (!attrs.empty()) {
+          fo["attributes"] = std::move(attrs);
+        }
+        fo["location"] = location_to_json(ctx_, method->getBeginLoc(), method->getEndLoc());
+        functions_.push_back(std::move(fo));
+      }
+    }
   }
 
   bool VisitVarDecl(clang::VarDecl *decl) {
@@ -154,6 +259,15 @@ public:
       if (!canonical.isNull()) {
         func_obj["return_canonical_type"] = canonical.getAsString();
       }
+      func_obj["return_type_kind"] = type_kind_for(ret_type);
+      llvm::json::Array rtargs = template_args_for(ret_type, policy_);
+      if (!rtargs.empty()) {
+        func_obj["return_template_args"] = std::move(rtargs);
+      }
+      llvm::json::Object return_autogen = autogen_for_type(ret_type, *ctx_);
+      if (!return_autogen.empty()) {
+        func_obj["return_autogen"] = std::move(return_autogen);
+      }
     }
     func_obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
 
@@ -196,6 +310,15 @@ public:
         clang::QualType canonical = type.getCanonicalType();
         if (!canonical.isNull()) {
           param_obj["canonical_type"] = canonical.getAsString();
+        }
+        param_obj["type_kind"] = type_kind_for(type);
+        llvm::json::Array param_targs = template_args_for(type, policy_);
+        if (!param_targs.empty()) {
+          param_obj["template_args"] = std::move(param_targs);
+        }
+        llvm::json::Object param_autogen = autogen_for_type(type, *ctx_);
+        if (!param_autogen.empty()) {
+          param_obj["autogen"] = std::move(param_autogen);
         }
       }
       param_obj["location"] = location_to_json(ctx_, param->getBeginLoc(), param->getEndLoc());
@@ -274,6 +397,17 @@ public:
         if (!canonical.isNull()) {
           field_obj["canonical_type"] = canonical.getAsString();
         }
+        llvm::json::Array field_targs = template_args_for(type, policy_);
+        if (!field_targs.empty()) {
+          field_obj["template_args"] = std::move(field_targs);
+        }
+      }
+      if (field->getAccess() == clang::AS_public) {
+        field_obj["access"] = "public";
+      } else if (field->getAccess() == clang::AS_protected) {
+        field_obj["access"] = "protected";
+      } else if (field->getAccess() == clang::AS_private) {
+        field_obj["access"] = "private";
       }
       field_obj["location"] = location_to_json(ctx_, field->getBeginLoc(), field->getEndLoc());
       fields_arr.push_back(std::move(field_obj));

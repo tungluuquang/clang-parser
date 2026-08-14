@@ -32,6 +32,7 @@ set(PARSER_CLANG_SOURCES
     src/OutputIndex.cpp
     src/OutputWriter.cpp
     src/ClangResource.cpp
+    src/TypeAutogen.cpp
     src/CFGBuilder.cpp
     src/CustomCfgBuilder.cpp
     src/ExtractorRegistry.cpp

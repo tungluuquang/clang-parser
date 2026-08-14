@@ -137,8 +137,8 @@ def build_signature(func: dict[str, Any] | None) -> dict[str, Any]:
             "name": param.get("name", ""),
             "type": param.get("type", ""),
         }
-        for key in ("usr", "stable_id", "default_value"):
-            if param.get(key):
+        for key in ("usr", "stable_id", "default_value", "canonical_type", "type_kind", "autogen"):
+            if param.get(key) is not None:
                 entry[key] = param[key]
         parameters.append(entry)
     return {
@@ -163,8 +163,16 @@ def extract_symbols(func: dict[str, Any] | None, cfg: dict[str, Any]) -> list[di
             "type": type_name,
             "role": role,
         }
-        for field in ("stable_id", "usr"):
-            if extra.get(field):
+        # Carry through C++/AST-derived hints (canonical type, type_kind, autogen)
+        # when present; the consumer falls back to heuristics otherwise.
+        for field in (
+            "stable_id",
+            "usr",
+            "canonical_type",
+            "type_kind",
+            "autogen",
+        ):
+            if extra.get(field) is not None:
                 entry[field] = extra[field]
         symbols.append(entry)
 
@@ -177,6 +185,9 @@ def extract_symbols(func: dict[str, Any] | None, cfg: dict[str, Any]) -> list[di
                     "parameter",
                     stable_id=param.get("stable_id"),
                     usr=param.get("usr"),
+                    canonical_type=param.get("canonical_type"),
+                    type_kind=param.get("type_kind"),
+                    autogen=param.get("autogen"),
                 )
 
     for block in cfg.get("blocks", []):

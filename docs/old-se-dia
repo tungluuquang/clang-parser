@@ -1,0 +1,69 @@
+sequenceDiagram
+    autonumber
+    actor Caller as Caller (CLI / Runtime)
+    participant Entry as clang_parser entry
+    participant Ctx as ParserContext
+    participant Comp as CompilationService
+    participant DB as Compile command DB
+    participant Cache as AST cache
+    participant Clang as Clang frontend
+    participant TU as Translation unit processor
+    participant Ext as Extractor plugins
+    participant Cursor as Cursor extractor
+    participant CFG as CFG builder
+    participant Ser as JSON serializer
+
+    Caller->>Entry: Submit parse request<br/>(sources, -func, cfg_engine, extractors)
+    Entry->>Ctx: Initialize context & options
+
+    loop For each source file / TU
+        Comp->>DB: Resolve compile command for source
+        DB-->>Comp: Compiler flags & includes
+
+        alt AST cache hit (valid .ast + .meta)
+            Comp->>Cache: Reuse cached AST
+        else Cache miss or stale
+            Comp->>Clang: Compile source → emit AST (-emit-ast)
+            Clang-->>Cache: Write .ast + .meta
+        else Previous compile failure (.ast.failed)
+            Comp-->>Caller: Record compile error, skip TU
+        end
+
+        Comp->>Clang: Load AST & run frontend action
+        Clang->>TU: HandleTranslationUnit(AST)
+
+        TU->>Ext: on_translation_unit (per plugin)
+        Note over Ext: includes, macros, diags, …
+
+        TU->>Cursor: Walk AST (functions, classes, calls, …)
+        Cursor->>Cursor: Build function record<br/>(name, USR, signature, location, calls)
+
+        opt CFG requested (-func match or -cfg-all)
+            Cursor->>CFG: build_cfg_for(function)
+
+            alt cfg_engine = clang
+                CFG->>CFG: Build Clang basic-block CFG
+                CFG->>CFG: Serialize statements + expression types
+                Note over CFG: blocks[], predecessors/successors,<br/>terminator, typed expr metadata
+            else cfg_engine = akautauto
+                CFG->>CFG: Build coverage CFG (branch / MC/DC)
+                CFG->>CFG: Emit nodes + true/false edges
+                Note over CFG: ConditionIf nodes, coverage_kind
+            end
+
+            opt -cfg-out set
+                CFG->>Cache: Write per-function CFG file (optional)
+            end
+
+            CFG-->>Cursor: Inline cfg on function object
+        end
+
+        Cursor-->>TU: Merge into per-file result
+        Ext-->>TU: Merge extractor payloads
+        TU-->>Comp: Append to results[]
+    end
+
+    Comp-->>Entry: All TUs processed (+ errors if any)
+    Entry->>Ser: Build output envelope
+    Note over Ser: metadata (parser_version, cfg_engine, …)<br/>index (files, functions)<br/>results[] per TU
+    Ser-->>Caller: Parse result JSON
