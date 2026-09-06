@@ -84,6 +84,14 @@ static clang::tooling::ArgumentsAdjuster make_emit_ast_adjuster(
     }
     adjusted.push_back("-Wno-everything");
 
+    // LibTooling does NOT auto-bootstrap the standard library & system header
+    // search paths the way the clang++ driver does. Import the exact set that
+    // `clang++ -E -v` reports so `#include <initializer_list>` etc. resolve.
+    // These are -isystem so project -I flags (verified from the compile DB or
+    // the per-file fallback) still take precedence.
+    const auto sys_includes = system_include_args();
+    adjusted.insert(adjusted.end(), sys_includes.begin(), sys_includes.end());
+
     bool has_language = false;
     bool skip_next = false;
     for (size_t i = 1; i < args.size(); ++i) {
@@ -255,6 +263,16 @@ int CompilationService::parse_ast_files(const std::vector<std::string> &ast_file
 
   clang::tooling::FixedCompilationDatabase dummy_db(".", std::vector<std::string>());
   clang::tooling::ClangTool final_tool(dummy_db, ast_files);
+  // parse_ast_files cũng cần system include headers (cho extractors xử lý
+  // #include directives), dù .ast đã được build với PCH adjuster.
+  final_tool.appendArgumentsAdjuster(
+      [](const clang::tooling::CommandLineArguments &args,
+         llvm::StringRef) {
+        clang::tooling::CommandLineArguments adjusted = args;
+        auto sys = system_include_args();
+        adjusted.insert(adjusted.end(), sys.begin(), sys.end());
+        return adjusted;
+      });
   ParseActionFactory factory(context_);
   return final_tool.run(&factory);
 }
@@ -264,6 +282,31 @@ int CompilationService::run(clang::tooling::CommonOptionsParser &options_parser)
   std::vector<std::string> ast_files;
   std::vector<std::string> source_paths = options_parser.getSourcePathList();
   context_.source_files = source_paths;
+
+  // Bỏ PCH/AST-cache: parse source files trực tiếp bằng parser action (giống
+  // clang++ driver). Tránh lỗi đọc lại .ast qua FixedCompilationDatabase và
+  // tránh cả việc giữ toàn bộ AST native trong bộ nhớ qua 2 pass.
+  if (context_.no_cache) {
+    clang::tooling::ClangTool direct_tool(compilations, source_paths);
+    direct_tool.appendArgumentsAdjuster(make_path_remap_adjuster(context_.path_remap));
+    // LibTooling không tự thêm standard library / system header paths như
+    // clang++ driver. Import chúng (dạng -isystem) để #include <initializer_list>,
+    // <vector>, ... resolve được.
+    direct_tool.appendArgumentsAdjuster(
+        [](const clang::tooling::CommandLineArguments &args, llvm::StringRef) {
+          clang::tooling::CommandLineArguments adjusted = args;
+          auto sys = system_include_args();
+          adjusted.insert(adjusted.end(), sys.begin(), sys.end());
+          return adjusted;
+        });
+    ParseActionFactory factory(context_);
+    int result = direct_tool.run(&factory);
+
+    if (context_.errors.has_compile_errors()) {
+      llvm::errs() << "WARNING: Some files failed during parse/compile.\n";
+    }
+    return result;
+  }
 
   for (const auto &src : source_paths) {
     if (!llvm::StringRef(src).ends_with(".ast") && context_.compile_args.empty()) {

@@ -1,13 +1,19 @@
 #include "PathUtils.h"
 
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MD5.h"
 #include "llvm/Support/Path.h"
 #include "llvm/ADT/SmallString.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
+#include <memory>
 #include <set>
+#include <string>
 
 namespace parser {
 
@@ -56,6 +62,65 @@ std::vector<std::string> language_args(const std::string &path) {
   }
   return {"-x", language_mode(lang)};
 }
+
+std::vector<std::string> system_include_args() {
+  static const std::vector<std::string> cached = [] {
+    // Parse `clang++ -E -v -x c++ /dev/null` header-search output into
+    // `-isystem <dir>` args, mimicking how the clang++ driver boots the
+    // standard library + system headers for LibTooling (which does NOT
+    // auto-add them the way a real compile does).
+    std::vector<std::string> out;
+    std::string command =
+        "clang++ -E -v -x c++ /dev/null 2>&1 </dev/null";
+    std::array<char, 256> buffer{};
+    std::unique_ptr<FILE, decltype(&pclose)> pipe(popen(command.c_str(), "r"),
+                                                  pclose);
+    if (!pipe) {
+      return out;
+    }
+    std::string line;
+    while (fgets(buffer.data(), buffer.size(), pipe.get()) != nullptr) {
+      line.assign(buffer.data());
+      // Output is a whitespace-prefixed absolute path (e.g. " /usr/include/...").
+      std::string trimmed;
+      trimmed.reserve(line.size());
+      for (char ch : line) {
+        if (ch == '\n' || ch == '\r') {
+          continue;
+        }
+        if (trimmed.empty() && (ch == ' ' || ch == '\t')) {
+          continue;
+        }
+        trimmed.push_back(ch);
+      }
+      if (trimmed.empty() || trimmed[0] != '/') {
+        continue;
+      }
+      out.push_back("-isystem");
+      out.push_back(trimmed);
+    }
+    if (out.empty()) {
+      // Safe fallback: import a few standard well-known dirs.
+      const char *fallback[] = {
+          "/usr/include/c++/13",
+          "/usr/include/x86_64-linux-gnu/c++/13",
+          "/usr/include/c++/13/backward",
+          "/usr/local/include",
+          "/usr/include/x86_64-linux-gnu",
+          "/usr/include",
+      };
+      for (const char *d : fallback) {
+        if (llvm::sys::fs::is_directory(d)) {
+          out.push_back("-isystem");
+          out.push_back(d);
+        }
+      }
+    }
+    return out;
+  }();
+  return cached;
+}
+
 
 std::vector<std::string> smart_include_dirs(const std::string &project_dir) {
   std::set<std::string> include_dirs;

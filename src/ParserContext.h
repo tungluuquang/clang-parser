@@ -38,6 +38,8 @@ public:
   std::string cfg_coverage = "branch";
   bool include_anonymous = false;
   bool full_ast = false;
+  // Khi true, bỏ qua AST cache/PCH và parse trực tiếp source files.
+  bool no_cache = false;
   std::vector<std::string> enabled_extractors;
 
   std::chrono::steady_clock::time_point started_at = std::chrono::steady_clock::now();

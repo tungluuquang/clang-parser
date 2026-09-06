@@ -36,6 +36,12 @@ llvm::cl::opt<std::string> CacheOutputDir(
     llvm::cl::desc("Directory to save the serialized AST (.ast) cache files"),
     llvm::cl::cat(ToolCategory));
 
+llvm::cl::opt<bool> NoCache(
+    "no-cache",
+    llvm::cl::desc("Skip the AST cache/PCH step and parse source files directly"),
+    llvm::cl::init(false),
+    llvm::cl::cat(ToolCategory));
+
 llvm::cl::opt<std::string> PathRemapOption(
     "path-remap",
     llvm::cl::desc("Remap source paths as FROM:TO (also reads PARSER_PATH_REMAP env)"),
@@ -125,6 +131,7 @@ void populate_context(ParserContext &context) {
   context.cfg_coverage = CfgCoverage.getValue();
   context.include_anonymous = IncludeAnonymous;
   context.full_ast = FullAst;
+  context.no_cache = NoCache;
   if (!ProjectId.empty()) {
     context.project_id = ProjectId.getValue();
   }

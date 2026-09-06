@@ -100,6 +100,7 @@ public:
     obj["location"] = location_to_json(ctx_, decl->getBeginLoc(), decl->getEndLoc());
     templates_.push_back(std::move(obj));
     emit_instantiated_members(decl);
+    emit_instantiated_records(decl);
     return true;
   }
 
@@ -204,6 +205,117 @@ public:
         functions_.push_back(std::move(fo));
       }
     }
+  }
+
+  void emit_instantiated_records(clang::ClassTemplateDecl *decl) {
+    for (clang::ClassTemplateSpecializationDecl *spec : decl->specializations()) {
+      const clang::CXXRecordDecl *def = spec->getDefinition();
+      if (!def) continue;
+      if (!is_user_location(ctx_, spec->getPointOfInstantiation()) &&
+          !is_user_location(ctx_, spec->getLocation())) continue;
+      emit_spec_fields(spec, def);
+      // Nested class definitions inside a completed specialization (e.g.
+      // Stack<int>::Node<int>) expose SUBSTITUTED field types. They surface as
+      // plain CXXRecordDecl members of the outer spec definition.
+      std::string outer = spec->getQualifiedNameAsString();
+      llvm::json::Array oargs =
+          template_args_from_array(spec->getTemplateArgs().asArray(), policy_);
+      if (!oargs.empty()) {
+        std::string as;
+        for (const llvm::json::Value &v : oargs) {
+          if (!as.empty()) as += ",";
+          if (auto sv = v.getAsString()) as += sv->str();
+        }
+        outer += "<" + as + ">";
+      }
+      for (const clang::Decl *member : def->decls()) {
+        const auto *nested = llvm::dyn_cast_or_null<clang::CXXRecordDecl>(member);
+        if (!nested || !nested->isThisDeclarationADefinition()) continue;
+        if (nested == spec) continue;
+        emit_nested_record(outer, nested);
+      }
+    }
+  }
+
+  void emit_nested_record(const std::string &owner,
+                          const clang::CXXRecordDecl *nested) {
+    std::string nown = nested->getQualifiedNameAsString();
+    if (nown.empty() || nown == owner) return;
+    llvm::json::Object rec;
+    rec["node_id"] = static_cast<int64_t>(registry_.id_for(nested));
+    attach_decl_usr(rec, nested);
+    rec["name"] = nown;
+    rec["kind"] = nested->isStruct() ? "STRUCT" : nested->isUnion() ? "UNION" : "CLASS";
+    rec["is_template"] = true;
+    rec["instantiated_record"] = true;
+    rec["location"] = location_to_json(ctx_, nested->getBeginLoc(), nested->getEndLoc());
+    llvm::json::Array fields;
+    for (const clang::FieldDecl *f : nested->fields()) {
+      if (!f) continue;
+      llvm::json::Object fo;
+      fo["node_id"] = static_cast<int64_t>(registry_.id_for(f));
+      attach_decl_usr(fo, f);
+      fo["name"] = f->getNameAsString();
+      clang::QualType ft = f->getType();
+      if (!ft.isNull()) {
+        fo["type"] = ft.getAsString();
+        clang::QualType fcan = ft.getCanonicalType();
+        if (!fcan.isNull()) fo["canonical_type"] = fcan.getAsString();
+        llvm::json::Array fta = template_args_for(ft, policy_);
+        if (!fta.empty()) fo["template_args"] = std::move(fta);
+      }
+      if (f->getAccess() == clang::AS_public) fo["access"] = "public";
+      else if (f->getAccess() == clang::AS_protected) fo["access"] = "protected";
+      else if (f->getAccess() == clang::AS_private) fo["access"] = "private";
+      fields.push_back(std::move(fo));
+    }
+    rec["fields"] = std::move(fields);
+    records_.push_back(std::move(rec));
+  }
+
+  void emit_spec_fields(const clang::ClassTemplateSpecializationDecl *spec,
+                        const clang::CXXRecordDecl *def) {
+    std::string owner = spec->getQualifiedNameAsString();
+    llvm::json::Array raw_args =
+        template_args_from_array(spec->getTemplateArgs().asArray(), policy_);
+    if (!raw_args.empty()) {
+      std::string args_str;
+      for (const llvm::json::Value &v : raw_args) {
+        if (!args_str.empty()) args_str += ",";
+        if (auto sv = v.getAsString()) args_str += sv->str();
+      }
+      owner += "<" + args_str + ">";
+    }
+    llvm::json::Object rec;
+    rec["node_id"] = static_cast<int64_t>(registry_.id_for(spec));
+    attach_decl_usr(rec, spec);
+    rec["name"] = owner;
+    rec["kind"] = spec->isStruct() ? "STRUCT" : spec->isUnion() ? "UNION" : "CLASS";
+    rec["is_template"] = true;
+    rec["instantiated_record"] = true;
+    rec["location"] = location_to_json(ctx_, spec->getBeginLoc(), spec->getEndLoc());
+    llvm::json::Array fields;
+    for (const clang::FieldDecl *f : def->fields()) {
+      if (!f) continue;
+      llvm::json::Object fo;
+      fo["node_id"] = static_cast<int64_t>(registry_.id_for(f));
+      attach_decl_usr(fo, f);
+      fo["name"] = f->getNameAsString();
+      clang::QualType ft = f->getType();
+      if (!ft.isNull()) {
+        fo["type"] = ft.getAsString();
+        clang::QualType fcan = ft.getCanonicalType();
+        if (!fcan.isNull()) fo["canonical_type"] = fcan.getAsString();
+        llvm::json::Array fta = template_args_for(ft, policy_);
+        if (!fta.empty()) fo["template_args"] = std::move(fta);
+      }
+      if (f->getAccess() == clang::AS_public) fo["access"] = "public";
+      else if (f->getAccess() == clang::AS_protected) fo["access"] = "protected";
+      else if (f->getAccess() == clang::AS_private) fo["access"] = "private";
+      fields.push_back(std::move(fo));
+    }
+    rec["fields"] = std::move(fields);
+    records_.push_back(std::move(rec));
   }
 
   bool VisitVarDecl(clang::VarDecl *decl) {
