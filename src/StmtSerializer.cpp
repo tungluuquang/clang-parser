@@ -1,5 +1,7 @@
 #include "StmtSerializer.h"
 
+#include "TypeAutogen.h"
+
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Expr.h"
 #include "clang/AST/ExprCXX.h"
@@ -33,13 +35,18 @@ static void attach_value_kind(llvm::json::Object &obj, const clang::Expr *expr) 
   }
 }
 
-static void attach_expr_type(llvm::json::Object &obj, const clang::Expr *expr) {
+static void attach_expr_type(llvm::json::Object &obj, const clang::Expr *expr,
+                             clang::ASTContext *ctx,
+                             const clang::PrintingPolicy &policy) {
   clang::QualType type = expr->getType();
   if (!type.isNull()) {
     obj["type"] = type.getAsString();
     clang::QualType canonical = type.getCanonicalType();
     if (!canonical.isNull()) {
       obj["canonical_type"] = canonical.getAsString();
+    }
+    if (std::string eff = effective_type_str(type, *ctx, policy); !eff.empty()) {
+      obj["effective_type"] = std::move(eff);
     }
   }
   attach_value_kind(obj, expr);
@@ -214,7 +221,7 @@ llvm::json::Object serialize_stmt(clang::ASTContext *ctx, const clang::Stmt *stm
   }
 
   if (const auto *expr = llvm::dyn_cast<clang::Expr>(stmt)) {
-    attach_expr_type(obj, expr);
+    attach_expr_type(obj, expr, ctx, policy);
   }
   attach_stmt_kind_metadata(obj, stmt);
 
@@ -261,6 +268,10 @@ llvm::json::Object serialize_stmt(clang::ASTContext *ctx, const clang::Stmt *stm
           clang::QualType canonical = type.getCanonicalType();
           if (!canonical.isNull()) {
             var_obj["canonical_type"] = canonical.getAsString();
+          }
+          if (std::string eff = effective_type_str(type, *ctx, policy);
+              !eff.empty()) {
+            var_obj["effective_type"] = std::move(eff);
           }
         }
         attach_decl_usr(var_obj, var);

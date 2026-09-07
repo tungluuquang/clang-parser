@@ -14,6 +14,8 @@ SCHEMA_VERSION_TYPED = "1.1"
 
 TYPE_KEYS = (
     "type",
+    "effective_type",
+    "canonical_type",
     "value_kind",
     "opcode",
     "operand_types",
@@ -137,14 +139,26 @@ def build_signature(func: dict[str, Any] | None) -> dict[str, Any]:
             "name": param.get("name", ""),
             "type": param.get("type", ""),
         }
-        for key in ("usr", "stable_id", "default_value", "canonical_type", "type_kind", "autogen"):
+        for key in (
+            "usr",
+            "stable_id",
+            "default_value",
+            "effective_type",
+            "canonical_type",
+            "type_kind",
+            "template_args",
+            "autogen",
+        ):
             if param.get(key) is not None:
                 entry[key] = param[key]
         parameters.append(entry)
-    return {
+    out: dict[str, Any] = {
         "return_type": func.get("return_type", ""),
         "parameters": parameters,
     }
+    if func.get("return_effective_type"):
+        out["return_effective_type"] = func["return_effective_type"]
+    return out
 
 
 def extract_symbols(func: dict[str, Any] | None, cfg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -163,11 +177,13 @@ def extract_symbols(func: dict[str, Any] | None, cfg: dict[str, Any]) -> list[di
             "type": type_name,
             "role": role,
         }
-        # Carry through C++/AST-derived hints (canonical type, type_kind, autogen)
-        # when present; the consumer falls back to heuristics otherwise.
+        # Carry through C++/AST-derived hints (canonical/effective type,
+        # type_kind, autogen) when present; the consumer falls back to
+        # heuristics otherwise.
         for field in (
             "stable_id",
             "usr",
+            "effective_type",
             "canonical_type",
             "type_kind",
             "autogen",
@@ -185,6 +201,7 @@ def extract_symbols(func: dict[str, Any] | None, cfg: dict[str, Any]) -> list[di
                     "parameter",
                     stable_id=param.get("stable_id"),
                     usr=param.get("usr"),
+                    effective_type=param.get("effective_type"),
                     canonical_type=param.get("canonical_type"),
                     type_kind=param.get("type_kind"),
                     autogen=param.get("autogen"),
@@ -215,6 +232,10 @@ def _collect_symbols_from_stmt(
                 "local",
                 stable_id=child.get("stable_id"),
                 usr=child.get("usr"),
+                effective_type=child.get("effective_type"),
+                canonical_type=child.get("canonical_type"),
+                type_kind=child.get("type_kind"),
+                autogen=child.get("autogen"),
             )
         elif isinstance(child, dict):
             _collect_symbols_from_stmt(child, add_symbol)

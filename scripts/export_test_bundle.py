@@ -133,12 +133,16 @@ def autogen_for_type(type_name: str, type_kind: str) -> dict[str, Any] | None:
 
 def enrich_symbol(symbol: dict[str, Any], *, with_autogen: bool) -> dict[str, Any]:
     out = {**symbol}
+    # The as-written type may be a placeholder (`decltype(...)`, `auto`) whose
+    # readable resolved form is carried in `effective_type`; heuristics should
+    # classify the effective type, not the placeholder spelling.
+    effective = out.get("effective_type") or out.get("type", "")
     # Prefer C++/AST-derived classification & candidates (Approach B); fall back
     # to string heuristics only when the parser did not provide them.
     if not out.get("type_kind"):
-        out["type_kind"] = classify_type_kind(symbol.get("type", ""))
+        out["type_kind"] = classify_type_kind(effective)
     if with_autogen and not out.get("autogen"):
-        autogen = autogen_for_type(symbol.get("type", ""), out["type_kind"])
+        autogen = autogen_for_type(effective, out["type_kind"])
         if autogen:
             out["autogen"] = autogen
     return out
@@ -150,17 +154,21 @@ def enrich_signature(signature: dict[str, Any], *, with_autogen: bool) -> dict[s
         if not isinstance(param, dict):
             continue
         entry = {**param}
+        effective = entry.get("effective_type") or entry.get("type", "")
         if not entry.get("type_kind"):
-            entry["type_kind"] = classify_type_kind(param.get("type", ""))
+            entry["type_kind"] = classify_type_kind(effective)
         if with_autogen and not entry.get("autogen"):
-            autogen = autogen_for_type(param.get("type", ""), entry["type_kind"])
+            autogen = autogen_for_type(effective, entry["type_kind"])
             if autogen:
                 entry["autogen"] = autogen
         params.append(entry)
-    return {
+    out: dict[str, Any] = {
         "return_type": signature.get("return_type", ""),
         "parameters": params,
     }
+    if signature.get("return_effective_type"):
+        out["return_effective_type"] = signature["return_effective_type"]
+    return out
 
 
 def normalize_condition(text: str) -> str:

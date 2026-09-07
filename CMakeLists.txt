@@ -98,6 +98,13 @@ if(PARSER_BUILD_TESTS)
   )
 
   add_test(
+    NAME auto_decltype_test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_auto_decltype_test.sh
+            $<TARGET_FILE:clang_parser>
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/auto_decltype.cpp
+  )
+
+  add_test(
     NAME integration_test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_integration_test.sh
             $<TARGET_FILE:clang_parser>

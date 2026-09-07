@@ -25,6 +25,16 @@ public:
     policy_.Indentation = 2;
   }
 
+  // Attach `effective_type` (the placeholder-resolved, readable form of the
+  // declared type) when it differs from the as-written `type` spelling.
+  void attach_effective_type(llvm::json::Object &obj, const char *key,
+                             clang::QualType type) {
+    if (std::string eff = effective_type_str(type, *ctx_, policy_);
+        !eff.empty()) {
+      obj[key] = std::move(eff);
+    }
+  }
+
   bool VisitNamespaceDecl(clang::NamespaceDecl *decl) {
     if (!decl->isOriginalNamespace() || !is_user_location(ctx_, decl->getLocation())) {
       return true;
@@ -121,7 +131,7 @@ public:
       }
       std::string owner = spec->getQualifiedNameAsString();
       llvm::json::Array raw_cls_args =
-          template_args_from_array(spec->getTemplateArgs().asArray(), policy_);
+          template_args_from_array(spec->getTemplateArgs().asArray(), policy_, *ctx_);
       const bool have_cls_args = !raw_cls_args.empty();
       if (have_cls_args) {
         // Append the concrete args so the owner reads `demo::Stack<double>`.
@@ -158,7 +168,8 @@ public:
             fo["return_canonical_type"] = rcan.getAsString();
           }
           fo["return_type_kind"] = type_kind_for(ret);
-          llvm::json::Array rt = template_args_for(ret, policy_);
+          attach_effective_type(fo, "return_effective_type", ret);
+          llvm::json::Array rt = template_args_for(ret, policy_, *ctx_);
           if (!rt.empty()) {
             fo["return_template_args"] = std::move(rt);
           }
@@ -179,7 +190,8 @@ public:
               po["canonical_type"] = pcan.getAsString();
             }
             po["type_kind"] = type_kind_for(pt);
-            llvm::json::Array pa = template_args_for(pt, policy_);
+            attach_effective_type(po, "effective_type", pt);
+            llvm::json::Array pa = template_args_for(pt, policy_, *ctx_);
             if (!pa.empty()) {
               po["template_args"] = std::move(pa);
             }
@@ -219,7 +231,7 @@ public:
       // plain CXXRecordDecl members of the outer spec definition.
       std::string outer = spec->getQualifiedNameAsString();
       llvm::json::Array oargs =
-          template_args_from_array(spec->getTemplateArgs().asArray(), policy_);
+          template_args_from_array(spec->getTemplateArgs().asArray(), policy_, *ctx_);
       if (!oargs.empty()) {
         std::string as;
         for (const llvm::json::Value &v : oargs) {
@@ -261,7 +273,8 @@ public:
         fo["type"] = ft.getAsString();
         clang::QualType fcan = ft.getCanonicalType();
         if (!fcan.isNull()) fo["canonical_type"] = fcan.getAsString();
-        llvm::json::Array fta = template_args_for(ft, policy_);
+        attach_effective_type(fo, "effective_type", ft);
+        llvm::json::Array fta = template_args_for(ft, policy_, *ctx_);
         if (!fta.empty()) fo["template_args"] = std::move(fta);
       }
       if (f->getAccess() == clang::AS_public) fo["access"] = "public";
@@ -277,7 +290,7 @@ public:
                         const clang::CXXRecordDecl *def) {
     std::string owner = spec->getQualifiedNameAsString();
     llvm::json::Array raw_args =
-        template_args_from_array(spec->getTemplateArgs().asArray(), policy_);
+        template_args_from_array(spec->getTemplateArgs().asArray(), policy_, *ctx_);
     if (!raw_args.empty()) {
       std::string args_str;
       for (const llvm::json::Value &v : raw_args) {
@@ -306,7 +319,8 @@ public:
         fo["type"] = ft.getAsString();
         clang::QualType fcan = ft.getCanonicalType();
         if (!fcan.isNull()) fo["canonical_type"] = fcan.getAsString();
-        llvm::json::Array fta = template_args_for(ft, policy_);
+        attach_effective_type(fo, "effective_type", ft);
+        llvm::json::Array fta = template_args_for(ft, policy_, *ctx_);
         if (!fta.empty()) fo["template_args"] = std::move(fta);
       }
       if (f->getAccess() == clang::AS_public) fo["access"] = "public";
@@ -340,6 +354,7 @@ public:
       if (!canonical.isNull()) {
         obj["canonical_type"] = canonical.getAsString();
       }
+      attach_effective_type(obj, "effective_type", type);
     }
     obj["storage"] = decl->isStaticLocal() ? "static_local"
                        : decl->isStaticDataMember() ? "static_member"
@@ -372,7 +387,8 @@ public:
         func_obj["return_canonical_type"] = canonical.getAsString();
       }
       func_obj["return_type_kind"] = type_kind_for(ret_type);
-      llvm::json::Array rtargs = template_args_for(ret_type, policy_);
+      attach_effective_type(func_obj, "return_effective_type", ret_type);
+      llvm::json::Array rtargs = template_args_for(ret_type, policy_, *ctx_);
       if (!rtargs.empty()) {
         func_obj["return_template_args"] = std::move(rtargs);
       }
@@ -424,7 +440,8 @@ public:
           param_obj["canonical_type"] = canonical.getAsString();
         }
         param_obj["type_kind"] = type_kind_for(type);
-        llvm::json::Array param_targs = template_args_for(type, policy_);
+        attach_effective_type(param_obj, "effective_type", type);
+        llvm::json::Array param_targs = template_args_for(type, policy_, *ctx_);
         if (!param_targs.empty()) {
           param_obj["template_args"] = std::move(param_targs);
         }
@@ -509,7 +526,8 @@ public:
         if (!canonical.isNull()) {
           field_obj["canonical_type"] = canonical.getAsString();
         }
-        llvm::json::Array field_targs = template_args_for(type, policy_);
+        attach_effective_type(field_obj, "effective_type", type);
+        llvm::json::Array field_targs = template_args_for(type, policy_, *ctx_);
         if (!field_targs.empty()) {
           field_obj["template_args"] = std::move(field_targs);
         }
