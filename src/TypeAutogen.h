@@ -46,6 +46,18 @@ clang::QualType resolve_placeholders(clang::QualType qt, clang::ASTContext &ctx)
 std::string effective_type_str(clang::QualType qt, clang::ASTContext &ctx,
                                const clang::PrintingPolicy &policy);
 
+// Tier 3 helper: in canonical type với policy "sạch" (SuppressTagKeyword=true)
+// — `class std::basic_string<char>` -> `std::basic_string<char>`,
+// `const struct Box &` -> `const Box &`. Dùng cho mọi field *_canonical_type.
+std::string canonical_type_str(clang::QualType qt,
+                               const clang::PrintingPolicy &policy);
+
+// Tên concept ràng buộc trên placeholder `C auto` (C++20), vd trả "MyInt" cho
+// `void f(MyInt auto v)`. Trả "" nếu không có. LƯU Ý: constraint nằm TRÊN node
+// AutoType và MẤT sau khi resolve, nên hàm này đọc từ kiểu as-written — đây là
+// dữ liệu duy nhất cho generator khi auto chưa deduce (không có effective_type).
+std::string type_constraint_for(clang::QualType qt);
+
 // Coarse classification of a type for test-generation purposes. Reference
 // wrappers are unwrapped so the returned kind describes the value type.
 // Possible values: "void", "bool", "enum", "integer", "float", "pointer",

@@ -22,6 +22,7 @@ mkdir -p "$WORK_DIR/ast" "$WORK_DIR/cfg" "$WORK_DIR/index"
   -output-dir="$WORK_DIR" \
   -extractors=cursor \
   --cfg-all \
+  --extra-arg=-std=c++20 \
   "$SAMPLE_FILE" \
   > "$WORK_DIR/parse_result.json"
 
@@ -64,7 +65,7 @@ assert q["effective_type"] == "int *"
 
 r = params["r"]
 assert r["effective_type"] == "const Box &", r.get("effective_type")
-assert r["canonical_type"] == "const struct Box &"
+assert r["canonical_type"] == "const Box &", r.get("canonical_type")  # sạch, không `struct`
 
 s = params["s"]
 assert "effective_type" not in s  # std::string has no placeholder
@@ -88,19 +89,47 @@ assert local["effective_type"] == "int"
 size = var_decls["size"]
 assert "effective_type" not in size  # auto already deduced -> no placeholder
 
-# --- struct fields --------------------------------------------------------
+# --- struct fields + record layout (ASTRecordLayout) ----------------------
 classes = {c["name"]: c for c in entry.get("classes", [])}
 holder = classes["Holder"]
+assert holder.get("size_bytes") == 16, holder.get("size_bytes")
+assert holder.get("align_bytes") == 8, holder.get("align_bytes")
 fields = {f["name"]: f for f in holder.get("fields", [])}
 assert fields["g"]["effective_type"] == "Box"
+assert fields["g"]["offset_bits"] == 0
 assert fields["p"]["type"] == "decltype(0) *"
 assert fields["p"]["effective_type"] == "int *"
+assert fields["p"]["offset_bits"] == 64
 
 # --- global variable ------------------------------------------------------
 gvars = {v["name"]: v for v in entry.get("variables", [])}
 gw = gvars["gw"]
 assert gw["type"] == "Wrap<decltype(make_box())>"
 assert gw["effective_type"] == "Wrap<Box>"
+
+# --- param_role (từ qualifier — không cần CFG) -----------------------------
+roles = functions["roles"]
+rparams = {p["name"]: p for p in roles["parameters"]}
+assert rparams["by_val"]["param_role"] == "input"
+assert rparams["in_out"]["param_role"] == "in_out"
+assert rparams["in_const"]["param_role"] == "input"
+assert rparams["out_ptr"]["param_role"] == "out"
+assert rparams["in_ptr"]["param_role"] == "input"
+
+# --- has_default / default_value (fold qua getIntegerConstantExpr) ---------
+dparams = {p["name"]: p for p in functions["defaults"]["parameters"]}
+assert dparams["retries"]["has_default"] is True
+assert dparams["retries"]["default_value"] == "3"  # fold từ AST, không phải text
+assert dparams["scale"]["default_value"] == "0.5"  # float: fallback printPretty
+assert dparams["name"]["default_value"] == '"abc"'
+assert "has_default" not in rparams["by_val"]
+
+# --- type_constraint (`C auto`, C++20) --------------------------------------
+cparams = {p["name"]: p for p in functions["constrained"]["parameters"]}
+assert cparams["v"].get("type_constraint") == "MyIntegral", cparams["v"]
+assert "MyIntegral auto" in cparams["v"]["type"]
+# auto chưa deduce -> không có effective_type, constraint là gợi ý duy nhất
+assert "effective_type" not in cparams["v"]
 
 print("auto_decltype_test: passed")
 PY

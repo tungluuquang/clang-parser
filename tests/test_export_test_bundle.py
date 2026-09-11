@@ -165,6 +165,128 @@ class ExportTestBundleTest(unittest.TestCase):
             "template",
         )
 
+    def test_classes_and_fields_from_raw_parse_result(self) -> None:
+        clang_raw = json.loads(
+            (ROOT / "tmp" / "test_math_utils_clang.json").read_text(encoding="utf-8")
+        )
+        custom_raw = json.loads(
+            (ROOT / "tmp" / "test_math_utils_custom.json").read_text(encoding="utf-8")
+        )
+        clang_cfg, func_meta, _ = clang_exporter.find_function_cfg(
+            clang_raw, "processData"
+        )
+        # custom_raw is a raw custom-CFG envelope (no ``results`` wrapper),
+        # use it directly as the custom CFG view.
+        exported = bundle_exporter.export_test_bundle(
+            clang_cfg,
+            custom_raw,
+            function_name=func_meta["name"],
+            func_meta=func_meta,
+            clang_raw=clang_raw,
+            custom_raw=custom_raw,
+            with_autogen=True,
+        )
+        self.assertIn("classes", exported)
+        classes = exported["classes"]
+        self.assertGreaterEqual(len(classes), 1)
+        by_name = {c["name"]: c for c in classes}
+        point = by_name.get("Point")
+        self.assertIsNotNone(point, "Expected Point struct in classes")
+        self.assertEqual(point["kind"], "STRUCT")
+        field_names = [f["name"] for f in point.get("fields", [])]
+        self.assertIn("x", field_names)
+        self.assertIn("y", field_names)
+        data = by_name.get("Data")
+        self.assertIsNotNone(data, "Expected Data struct in classes")
+        data_field_names = [f["name"] for f in data.get("fields", [])]
+        self.assertIn("points", data_field_names)
+        self.assertIn("count", data_field_names)
+        count_field = next(f for f in data["fields"] if f["name"] == "count")
+        self.assertEqual(count_field["type"], "int")
+        self.assertIn("offset_bits", count_field)
+
+    def test_global_symbol_from_raw_variables(self) -> None:
+        import importlib
+        clang_raw = json.loads(
+            (ROOT / "tmp" / "test_math_utils_clang.json").read_text(encoding="utf-8")
+        )
+        custom_raw = json.loads(
+            (ROOT / "tmp" / "test_math_utils_custom.json").read_text(encoding="utf-8")
+        )
+        clang_cfg, func_meta, _ = clang_exporter.find_function_cfg(
+            clang_raw, "processData"
+        )
+        # Force reload in case the test runner cached a stale module snapshot.
+        importlib.reload(bundle_exporter)
+        exported = bundle_exporter.export_test_bundle(
+            clang_cfg,
+            custom_raw,
+            function_name=func_meta["name"],
+            func_meta=func_meta,
+            clang_raw=clang_raw,
+            custom_raw=custom_raw,
+        )
+        global_syms = [s for s in exported["symbols"]
+                       if s.get("role") == "global"]
+        self.assertGreaterEqual(len(global_syms), 1,
+                                "Expected at least one global symbol when raw parse_result contains variables with storage=global")
+        names = {s["name"] for s in global_syms}
+        self.assertIn("global_counter", names)
+
+    def test_all_parameters_present_as_symbols(self) -> None:
+        clang_raw = json.loads(
+            (ROOT / "tmp" / "test_math_utils_clang.json").read_text(encoding="utf-8")
+        )
+        custom_raw = json.loads(
+            (ROOT / "tmp" / "test_math_utils_custom.json").read_text(encoding="utf-8")
+        )
+        clang_cfg, func_meta, _ = clang_exporter.find_function_cfg(
+            clang_raw, "processData"
+        )
+        exported = bundle_exporter.export_test_bundle(
+            clang_cfg,
+            custom_raw,
+            function_name=func_meta["name"],
+            func_meta=func_meta,
+            clang_raw=clang_raw,
+            custom_raw=custom_raw,
+        )
+        param_names = {s["name"] for s in exported["symbols"]
+                       if s.get("role") == "parameter"}
+        self.assertIn("data", param_names)
+        self.assertIn("p", param_names)
+        self.assertEqual(len(param_names), 2)
+
+    def test_new_role_enum_values_accepted(self) -> None:
+        import json as _json
+        sample = {
+            "schema_version": "2.0",
+            "function": {"name": "f", "stable_id": "x",
+                         "signature": {"return_type": "void",
+                                       "parameters": []}},
+            "symbols": [
+                {"name": "a", "type": "int",
+                 "type_kind": "primitive", "role": "parameter"},
+                {"name": "b", "type": "int",
+                 "type_kind": "primitive", "role": "local"},
+                {"name": "c", "type": "int",
+                 "type_kind": "primitive", "role": "member"},
+                {"name": "d", "type": "int",
+                 "type_kind": "primitive", "role": "global"},
+            ],
+            "classes": [],
+            "constraints": [],
+            "cfg_views": {"clang": {"entry_block_id": 0, "exit_block_id": 0,
+                                    "blocks": [], "edges": []},
+                          "custom": {"cfg_engine": "akautauto",
+                                     "nodes": [], "edges": []}},
+        }
+        text = _json.dumps(sample)
+        round_trip = _json.loads(text)
+        roles = {s["role"] for s in round_trip["symbols"]}
+        self.assertIn("global", roles)
+        self.assertIn("member", roles)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,10 +9,12 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/DeclTemplate.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/RecordLayout.h"
 #include "clang/AST/RecursiveASTVisitor.h"
 
 #include "llvm/Support/raw_ostream.h"
 
+#include <optional>
 #include <set>
 
 namespace parser {
@@ -25,13 +27,85 @@ public:
     policy_.Indentation = 2;
   }
 
-  // Attach `effective_type` (the placeholder-resolved, readable form of the
-  // declared type) when it differs from the as-written `type` spelling.
+  // Attach `effective_type` (tier 2 — placeholder-resolved, readable form of
+  // the declared type) khi nó KHÁC với as-written `type`. Toàn bộ logic
+  // resolve nằm ở TypeAutogen.cpp; hàm này chỉ là điểm gắn vào JSON.
+  // key = "effective_type" (param/field/var) hoặc "return_effective_type".
   void attach_effective_type(llvm::json::Object &obj, const char *key,
                              clang::QualType type) {
     if (std::string eff = effective_type_str(type, *ctx_, policy_);
         !eff.empty()) {
       obj[key] = std::move(eff);
+    }
+  }
+
+  // Tier 3: canonical sạch (không prefix `class`/`struct`) cho mọi field
+  // *_canonical_type — delegate sang TypeAutogen::canonical_type_str.
+  std::string canonical_str(clang::QualType qt) const {
+    return canonical_type_str(qt, policy_);
+  }
+
+  // `param_role` — phân loại vai trò parameter cho test-data generator, suy ra
+  // hoàn toàn từ reference-ness/qualifier mà Clang đã resolve (không cần CFG):
+  //   `const T&`  -> input   (callee chỉ đọc)
+  //   `T&`        -> in_out  (callee có thể ghi)
+  //   `T&&`       -> input   (callee nuốt/move giá trị)
+  //   `const T*`  -> input
+  //   `T*`        -> out     (out-capable: callee có thể ghi qua con trỏ)
+  //   `T` by-value-> input
+  void attach_param_role(llvm::json::Object &obj, clang::QualType type) {
+    const char *role = "input";
+    if (type->isReferenceType()) {
+      if (llvm::isa<clang::RValueReferenceType>(type.getTypePtr())) {
+        role = "input";
+      } else {
+        role = type->getPointeeType().isConstQualified() ? "input" : "in_out";
+      }
+    } else if (type->isPointerType()) {
+      role = type->getPointeeType().isConstQualified() ? "input" : "out";
+    }
+    obj["param_role"] = role;
+  }
+
+  // `has_default` + `default_value` cho parameter (ParmVarDecl::getInit() với
+  // param chính là biểu thức default arg). Ưu tiên FOLD hằng số qua Clang
+  // (Expr::getIntegerConstantExpr — const-eval thuần AST, không cần CFG);
+  // fold thất bại (float, string literal, dependent...) thì fallback về text
+  // in từ AST bằng printPretty.
+  void attach_param_default(llvm::json::Object &obj,
+                            const clang::ParmVarDecl *param) {
+    if (!param->hasDefaultArg()) {
+      return;
+    }
+    obj["has_default"] = true;
+    const clang::Expr *init = param->getInit();
+    if (!init) {
+      return; // hasDefaultArg nhưng chưa có biểu thức (trường hợp hiếm)
+    }
+    if (!init->isValueDependent() && !init->isInstantiationDependent()) {
+      if (std::optional<llvm::APSInt> val = init->getIntegerConstantExpr(*ctx_)) {
+        llvm::SmallString<24> buf;
+        val->toString(buf, 10);
+        obj["default_value"] = std::string(buf.begin(), buf.end());
+        return;
+      }
+    }
+    std::string text;
+    llvm::raw_string_ostream os(text);
+    init->printPretty(os, nullptr, policy_);
+    os.flush();
+    while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
+      text.pop_back();
+    }
+    obj["default_value"] = std::move(text);
+  }
+
+  // `type_constraint` — tên concept của `C auto` (C++20). Đọc từ kiểu
+  // as-written vì constraint MẤT khi resolve; đây là gợi ý ràng buộc duy nhất
+  // cho generator ở các placeholder chưa deduce.
+  void attach_type_constraint(llvm::json::Object &obj, clang::QualType type) {
+    if (std::string tc = type_constraint_for(type); !tc.empty()) {
+      obj["type_constraint"] = std::move(tc);
     }
   }
 
@@ -165,7 +239,7 @@ public:
           fo["return_type"] = ret.getAsString();
           clang::QualType rcan = ret.getCanonicalType();
           if (!rcan.isNull()) {
-            fo["return_canonical_type"] = rcan.getAsString();
+            fo["return_canonical_type"] = canonical_str(rcan);
           }
           fo["return_type_kind"] = type_kind_for(ret);
           attach_effective_type(fo, "return_effective_type", ret);
@@ -187,15 +261,18 @@ public:
             po["type"] = pt.getAsString();
             clang::QualType pcan = pt.getCanonicalType();
             if (!pcan.isNull()) {
-              po["canonical_type"] = pcan.getAsString();
+              po["canonical_type"] = canonical_str(pcan);
             }
             po["type_kind"] = type_kind_for(pt);
+            attach_param_role(po, pt);
+            attach_type_constraint(po, pt);
             attach_effective_type(po, "effective_type", pt);
             llvm::json::Array pa = template_args_for(pt, policy_, *ctx_);
             if (!pa.empty()) {
               po["template_args"] = std::move(pa);
             }
           }
+          attach_param_default(po, param);
           params.push_back(std::move(po));
         }
         fo["parameters"] = std::move(params);
@@ -272,10 +349,14 @@ public:
       if (!ft.isNull()) {
         fo["type"] = ft.getAsString();
         clang::QualType fcan = ft.getCanonicalType();
-        if (!fcan.isNull()) fo["canonical_type"] = fcan.getAsString();
+        if (!fcan.isNull()) fo["canonical_type"] = canonical_str(fcan);
         attach_effective_type(fo, "effective_type", ft);
         llvm::json::Array fta = template_args_for(ft, policy_, *ctx_);
         if (!fta.empty()) fo["template_args"] = std::move(fta);
+      }
+      if (nested->isCompleteDefinition() && !nested->isDependentType()) {
+        fo["offset_bits"] = static_cast<int64_t>(
+            ctx_->getASTRecordLayout(nested).getFieldOffset(f->getFieldIndex()));
       }
       if (f->getAccess() == clang::AS_public) fo["access"] = "public";
       else if (f->getAccess() == clang::AS_protected) fo["access"] = "protected";
@@ -318,10 +399,14 @@ public:
       if (!ft.isNull()) {
         fo["type"] = ft.getAsString();
         clang::QualType fcan = ft.getCanonicalType();
-        if (!fcan.isNull()) fo["canonical_type"] = fcan.getAsString();
+        if (!fcan.isNull()) fo["canonical_type"] = canonical_str(fcan);
         attach_effective_type(fo, "effective_type", ft);
         llvm::json::Array fta = template_args_for(ft, policy_, *ctx_);
         if (!fta.empty()) fo["template_args"] = std::move(fta);
+      }
+      if (def->isCompleteDefinition() && !def->isDependentType()) {
+        fo["offset_bits"] = static_cast<int64_t>(
+            ctx_->getASTRecordLayout(def).getFieldOffset(f->getFieldIndex()));
       }
       if (f->getAccess() == clang::AS_public) fo["access"] = "public";
       else if (f->getAccess() == clang::AS_protected) fo["access"] = "protected";
@@ -352,9 +437,10 @@ public:
       obj["type"] = type.getAsString();
       clang::QualType canonical = type.getCanonicalType();
       if (!canonical.isNull()) {
-        obj["canonical_type"] = canonical.getAsString();
+        obj["canonical_type"] = canonical_str(canonical);
       }
       attach_effective_type(obj, "effective_type", type);
+      attach_type_constraint(obj, type);
     }
     obj["storage"] = decl->isStaticLocal() ? "static_local"
                        : decl->isStaticDataMember() ? "static_member"
@@ -384,10 +470,11 @@ public:
       func_obj["return_type"] = ret_type.getAsString();
       clang::QualType canonical = ret_type.getCanonicalType();
       if (!canonical.isNull()) {
-        func_obj["return_canonical_type"] = canonical.getAsString();
+        func_obj["return_canonical_type"] = canonical_str(canonical);
       }
       func_obj["return_type_kind"] = type_kind_for(ret_type);
       attach_effective_type(func_obj, "return_effective_type", ret_type);
+      attach_type_constraint(func_obj, ret_type);
       llvm::json::Array rtargs = template_args_for(ret_type, policy_, *ctx_);
       if (!rtargs.empty()) {
         func_obj["return_template_args"] = std::move(rtargs);
@@ -437,9 +524,11 @@ public:
         param_obj["type"] = type.getAsString();
         clang::QualType canonical = type.getCanonicalType();
         if (!canonical.isNull()) {
-          param_obj["canonical_type"] = canonical.getAsString();
+          param_obj["canonical_type"] = canonical_str(canonical);
         }
         param_obj["type_kind"] = type_kind_for(type);
+        attach_param_role(param_obj, type);
+        attach_type_constraint(param_obj, type);
         attach_effective_type(param_obj, "effective_type", type);
         llvm::json::Array param_targs = template_args_for(type, policy_, *ctx_);
         if (!param_targs.empty()) {
@@ -451,13 +540,7 @@ public:
         }
       }
       param_obj["location"] = location_to_json(ctx_, param->getBeginLoc(), param->getEndLoc());
-      if (param->hasDefaultArg()) {
-        std::string default_text;
-        llvm::raw_string_ostream os(default_text);
-        param->getDefaultArg()->printPretty(os, nullptr, policy_);
-        os.flush();
-        param_obj["default_value"] = default_text;
-      }
+      attach_param_default(param_obj, param);
       params_arr.push_back(std::move(param_obj));
     }
     func_obj["parameters"] = std::move(params_arr);
@@ -509,6 +592,15 @@ public:
     if (decl->getDescribedClassTemplate()) {
       record_obj["is_template"] = true;
     }
+    // Layout ABI tổng thể (ASTRecordLayout — thuần AST, không cần CFG): kích
+    // thước/alignment bằng byte, phục vụ sinh struct stub/fuzz.
+    // GUARD: record dependent (template chưa instantiate) KHÔNG có layout —
+    // gọi getASTRecordLayout lên nó là crash. Chỉ tính layout cho record cụ thể.
+    if (decl->isCompleteDefinition() && !decl->isDependentType()) {
+      const clang::ASTRecordLayout &layout = ctx_->getASTRecordLayout(decl);
+      record_obj["size_bytes"] = static_cast<int64_t>(layout.getSize().getQuantity());
+      record_obj["align_bytes"] = static_cast<int64_t>(layout.getAlignment().getQuantity());
+    }
 
     llvm::json::Array fields_arr;
     for (clang::FieldDecl *field : decl->fields()) {
@@ -524,7 +616,7 @@ public:
         field_obj["type"] = type.getAsString();
         clang::QualType canonical = type.getCanonicalType();
         if (!canonical.isNull()) {
-          field_obj["canonical_type"] = canonical.getAsString();
+          field_obj["canonical_type"] = canonical_str(canonical);
         }
         attach_effective_type(field_obj, "effective_type", type);
         llvm::json::Array field_targs = template_args_for(type, policy_, *ctx_);
@@ -538,6 +630,12 @@ public:
         field_obj["access"] = "protected";
       } else if (field->getAccess() == clang::AS_private) {
         field_obj["access"] = "private";
+      }
+      // Offset bit-exact của field trong record (đơn vị BIT theo API Clang).
+      // Bỏ qua record dependent (template) — không có layout.
+      if (!decl->isDependentType()) {
+        field_obj["offset_bits"] = static_cast<int64_t>(
+            ctx_->getASTRecordLayout(decl).getFieldOffset(field->getFieldIndex()));
       }
       field_obj["location"] = location_to_json(ctx_, field->getBeginLoc(), field->getEndLoc());
       fields_arr.push_back(std::move(field_obj));

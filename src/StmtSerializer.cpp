@@ -35,6 +35,11 @@ static void attach_value_kind(llvm::json::Object &obj, const clang::Expr *expr) 
   }
 }
 
+// Gắn thông tin kiểu của một biểu thức vào JSON object (3 tier):
+//   "type"           — as-written, vd `decltype(0)`
+//   "canonical_type" — Clang bóc hết sugar, vd `int`
+//   "effective_type" — CHỈ resolve placeholder, giữ typedef (tier tự viết)
+//                      — chỉ emit khi khác "type" (xem effective_type_str)
 static void attach_expr_type(llvm::json::Object &obj, const clang::Expr *expr,
                              clang::ASTContext *ctx,
                              const clang::PrintingPolicy &policy) {
@@ -43,7 +48,7 @@ static void attach_expr_type(llvm::json::Object &obj, const clang::Expr *expr,
     obj["type"] = type.getAsString();
     clang::QualType canonical = type.getCanonicalType();
     if (!canonical.isNull()) {
-      obj["canonical_type"] = canonical.getAsString();
+      obj["canonical_type"] = canonical_type_str(canonical, policy);
     }
     if (std::string eff = effective_type_str(type, *ctx, policy); !eff.empty()) {
       obj["effective_type"] = std::move(eff);
@@ -52,22 +57,18 @@ static void attach_expr_type(llvm::json::Object &obj, const clang::Expr *expr,
   attach_value_kind(obj, expr);
 }
 
+// Bóc ImplicitCast/Paren quanh một expr trước khi lấy DeclRef/name — dùng
+// THAY cho bản tự viết: helper chuẩn của Clang xử lý đầy đủ hơn (cả
+// MaterializeTemporaryExpr, CXXDefaultArgExpr... các node ngầm khác).
 static const clang::Expr *peel_implicit_casts(const clang::Expr *expr) {
-  while (expr) {
-    if (const auto *cast = llvm::dyn_cast<clang::ImplicitCastExpr>(expr)) {
-      expr = cast->getSubExpr();
-      continue;
-    }
-    if (const auto *paren = llvm::dyn_cast<clang::ParenExpr>(expr)) {
-      expr = paren->getSubExpr();
-      continue;
-    }
-    break;
+  if (!expr) {
+    return nullptr;
   }
-  return expr;
+  return expr->IgnoreParenImpCasts();
 }
 
-static void attach_decl_ref(llvm::json::Object &obj, const clang::DeclRefExpr *decl_ref) {
+static void attach_decl_ref(llvm::json::Object &obj, const clang::DeclRefExpr *decl_ref,
+                            const clang::PrintingPolicy &policy) {
   const clang::ValueDecl *decl = decl_ref->getDecl();
   if (!decl) {
     return;
@@ -78,7 +79,7 @@ static void attach_decl_ref(llvm::json::Object &obj, const clang::DeclRefExpr *d
     obj["ref_type"] = type.getAsString();
     clang::QualType canonical = type.getCanonicalType();
     if (!canonical.isNull()) {
-      obj["ref_canonical_type"] = canonical.getAsString();
+      obj["ref_canonical_type"] = canonical_type_str(canonical, policy);
     }
   }
   if (std::string usr = usr_for_decl(decl); !usr.empty()) {
@@ -86,7 +87,8 @@ static void attach_decl_ref(llvm::json::Object &obj, const clang::DeclRefExpr *d
   }
 }
 
-static void attach_member_expr(llvm::json::Object &obj, const clang::MemberExpr *member) {
+static void attach_member_expr(llvm::json::Object &obj, const clang::MemberExpr *member,
+                               const clang::PrintingPolicy &policy) {
   if (const clang::ValueDecl *member_decl = member->getMemberDecl()) {
     obj["member_name"] = member_decl->getNameAsString();
     if (std::string usr = usr_for_decl(member_decl); !usr.empty()) {
@@ -99,7 +101,7 @@ static void attach_member_expr(llvm::json::Object &obj, const clang::MemberExpr 
       obj["base_type"] = type.getAsString();
       clang::QualType canonical = type.getCanonicalType();
       if (!canonical.isNull()) {
-        obj["base_canonical_type"] = canonical.getAsString();
+        obj["base_canonical_type"] = canonical_type_str(canonical, policy);
       }
     }
   }
@@ -170,16 +172,17 @@ static void attach_floating_literal(llvm::json::Object &obj,
   obj["value"] = std::move(value_obj);
 }
 
-static void attach_stmt_kind_metadata(llvm::json::Object &obj, const clang::Stmt *stmt) {
+static void attach_stmt_kind_metadata(llvm::json::Object &obj, const clang::Stmt *stmt,
+                                      const clang::PrintingPolicy &policy) {
   const clang::Expr *expr = llvm::dyn_cast<clang::Expr>(stmt);
   if (expr) {
     expr = peel_implicit_casts(expr);
   }
 
   if (const auto *decl_ref = llvm::dyn_cast_or_null<clang::DeclRefExpr>(expr)) {
-    attach_decl_ref(obj, decl_ref);
+    attach_decl_ref(obj, decl_ref, policy);
   } else if (const auto *member = llvm::dyn_cast<clang::MemberExpr>(stmt)) {
-    attach_member_expr(obj, member);
+    attach_member_expr(obj, member, policy);
   } else if (const auto *call = llvm::dyn_cast<clang::CallExpr>(stmt)) {
     attach_call_expr(obj, call);
   } else if (const auto *binop = llvm::dyn_cast<clang::BinaryOperator>(stmt)) {
@@ -223,7 +226,7 @@ llvm::json::Object serialize_stmt(clang::ASTContext *ctx, const clang::Stmt *stm
   if (const auto *expr = llvm::dyn_cast<clang::Expr>(stmt)) {
     attach_expr_type(obj, expr, ctx, policy);
   }
-  attach_stmt_kind_metadata(obj, stmt);
+  attach_stmt_kind_metadata(obj, stmt, policy);
 
   if (depth >= max_depth) {
     return obj;
@@ -267,7 +270,10 @@ llvm::json::Object serialize_stmt(clang::ASTContext *ctx, const clang::Stmt *stm
           var_obj["type"] = type.getAsString();
           clang::QualType canonical = type.getCanonicalType();
           if (!canonical.isNull()) {
-            var_obj["canonical_type"] = canonical.getAsString();
+            var_obj["canonical_type"] = canonical_type_str(canonical, policy);
+          }
+          if (std::string tc = type_constraint_for(type); !tc.empty()) {
+            var_obj["type_constraint"] = std::move(tc);
           }
           if (std::string eff = effective_type_str(type, *ctx, policy);
               !eff.empty()) {

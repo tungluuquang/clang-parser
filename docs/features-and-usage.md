@@ -245,8 +245,10 @@ Cần mount source gốc đúng path.
 ```
 
 `functions[].body` = cây JSON hoàn chỉnh: `kind`, `text`, `location`, `stable_id`,
-`node_id`, `type`/`canonical_type`, `value_kind`, `opcode`, `operand_types`,
-`callee_usr`/`ref_usr`, `value`, `children[]`. (Mặc định CFG statements cắt ở depth 3;
+`node_id`, `type`/`effective_type`/`canonical_type`, `value_kind`, `opcode`, `operand_types`,
+`callee_usr`/`ref_usr`, `value`, `children[]`. (`effective_type` chỉ xuất hiện khi khai
+báo dùng `auto`/`decltype(...)` — là kiểu đã resolve, giữ nguyên typedef; xem
+`fixtures/auto_decltype.cpp`.) (Mặc định CFG statements cắt ở depth 3;
 `-full-ast` bỏ giới hạn này.)
 
 ---

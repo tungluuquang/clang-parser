@@ -351,7 +351,7 @@ def load_function_bundle_inputs(
     *,
     function_usr: str | None,
     engine: str,
-) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
+) -> tuple[dict[str, Any], dict[str, Any] | None, str | None, dict[str, Any]]:
     data = json.loads(path.read_text(encoding="utf-8"))
 
     if "results" in data:
@@ -366,7 +366,12 @@ def load_function_bundle_inputs(
         elif engine == "clang":
             if cfg.get("cfg_engine") == "custom":
                 raise ValueError(f"{path} contains custom CFG, expected clang blocks")
-        return cfg, func_meta, source_file
+        raw: dict[str, Any] = {
+            "function": func_meta,
+            "classes": _collect_from_results(data, "classes"),
+            "variables": _collect_from_results(data, "variables"),
+        }
+        return cfg, func_meta, source_file, raw
 
     if engine == "clang" and "cfg" in data and data.get("schema_version") in {"1.0", "1.1"}:
         func_meta = {
@@ -377,15 +382,183 @@ def load_function_bundle_inputs(
             "parameters": data["function"].get("signature", {}).get("parameters", []),
             "location": data["function"].get("location"),
         }
-        return data["cfg"], func_meta, data.get("source_file")
+        raw: dict[str, Any] = {
+            "function": data.get("function"),
+            "classes": _collect_from_results(data, "classes"),
+            "variables": _collect_from_results(data, "variables"),
+        }
+        return data["cfg"], func_meta, data.get("source_file"), raw
 
     if engine == "custom" and data.get("cfg_engine") == "custom" and "nodes" in data:
-        return data, None, None
+        return data, None, None, {"function": None, "classes": [], "variables": []}
 
     if engine == "clang" and "blocks" in data:
-        return data, None, None
+        return data, None, None, {"function": None, "classes": [], "variables": []}
 
     raise ValueError(f"Unrecognized {engine} input format: {path}")
+
+
+def _collect_from_results(
+    data: dict[str, Any], key: str
+) -> list[dict[str, Any]]:
+    """Collect ``key`` (e.g. ``"classes"`` / ``"variables"``) from all
+    entries inside a ``results[]`` envelope.
+
+    Falls back to an empty list when the input does not have a ``results``
+    array or when none of the entries carry the requested key.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in data.get("results", []) or []:
+        items = entry.get(key)
+        if isinstance(items, list):
+            out.extend(items)
+    return out
+
+
+def _collect_from_results(
+    data: dict[str, Any], key: str
+) -> list[dict[str, Any]]:
+    """Collect ``key`` (e.g. ``"classes"`` / ``"variables"``) from all
+    entries inside a ``results[]`` envelope.
+
+    Falls back to an empty list when the input does not have a ``results``
+    array or when none of the entries carry the requested key.
+    """
+    out: list[dict[str, Any]] = []
+    for entry in data.get("results", []) or []:
+        items = entry.get(key)
+        if isinstance(items, list):
+            out.extend(items)
+    return out
+
+
+def _ensure_fields_for_class(cls: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a class record so it always has a ``fields`` list.
+    
+    The C++ CursorExtractor sometimes omits the ``fields`` key when a
+    record has no user-declared fields (only compiler-generated ones). We
+    still want the key present so schema consumers can rely on it.
+    """
+    if "fields" not in cls:
+        cls = dict(cls)
+        cls["fields"] = []
+    return cls
+
+
+def _build_classes_from_raw(
+    clang_raw: dict[str, Any], custom_raw: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Merge class/struct/union records from the raw parse_result envelopes.
+
+    Prefer the clang-side envelope (richer field metadata). Fields use the
+    same shape defined in the ``klass`` / ``field`` schema definitions.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in (clang_raw, custom_raw):
+        for cls in raw.get("classes", []) or []:
+            name = cls.get("name")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            fields: list[dict[str, Any]] = []
+            for f in cls.get("fields", []) or []:
+                field_entry: dict[str, Any] = {
+                    "name": f.get("name", ""),
+                    "type": f.get("type", ""),
+                }
+                for k in ("type_kind", "usr", "stable_id", "access", "offset_bits"):
+                    if f.get(k) is not None:
+                        field_entry[k] = f[k]
+                if f.get("autogen"):
+                    field_entry["autogen"] = f["autogen"]
+                fields.append(field_entry)
+            entry: dict[str, Any] = {
+                "name": name,
+                "kind": cls.get("kind", "CLASS"),
+                "fields": fields,
+            }
+            for k in ("usr", "stable_id", "location"):
+                if cls.get(k) is not None:
+                    entry[k] = cls[k]
+            out.append(entry)
+    return out
+
+
+def _build_global_symbols_from_raw(
+    clang_raw: dict[str, Any], custom_raw: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Collect file-scope variables (``storage == "global"``) as symbols.
+
+    Variables may live either at the top level of a raw CFG envelope or inside
+    a ``results[]`` array (parse_result envelopes). This helper normalises both
+    cases by delegating to ``_collect_from_results`` when a ``results`` array
+    is present.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in (clang_raw, custom_raw):
+        vars_: list[dict[str, Any]] = []
+        if "results" in raw:
+            vars_ = _collect_from_results(raw, "variables")
+        else:
+            vars_ = raw.get("variables", []) or []
+        for var in vars_:
+            storage = var.get("storage", "")
+            if storage != "global":
+                continue
+            name = var.get("name")
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            entry: dict[str, Any] = {
+                "name": name,
+                "type": var.get("type", ""),
+                "role": "global",
+            }
+            for k in ("type_kind", "usr", "stable_id", "effective_type",
+                      "canonical_type", "autogen"):
+                if var.get(k) is not None:
+                    entry[k] = var[k]
+            out.append(entry)
+    return out
+
+
+def _build_all_parameters_as_symbols_from_list(
+    params: list[dict[str, Any]], with_autogen: bool
+) -> list[dict[str, Any]]:
+    """Add every function parameter as a symbol (role=parameter).
+
+    The typed extractor only emits symbols for variables that appear in
+    branch conditions, so reference/pointer parameters (like ``ec``) that
+    never participate in a condition are missing. This helper fills the gap
+    using the full parameter list from the signature / func_meta.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for p in params:
+        name = p.get("name", "")
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        entry: dict[str, Any] = {
+            "name": name,
+            "type": p.get("type", ""),
+            "type_kind": p.get("type_kind", classify_type_kind(p.get("type", ""))),
+            "role": "parameter",
+            "usr": p.get("usr", ""),
+            "stable_id": p.get("stable_id", ""),
+        }
+        if p.get("usr"):
+            entry["stable_id"] = p["usr"]
+        if with_autogen and p.get("autogen"):
+            entry["autogen"] = p["autogen"]
+        elif with_autogen:
+            entry["autogen"] = autogen_for_type(
+                p.get("type", ""), entry["type_kind"]
+            )
+        out.append(entry)
+    return out
 
 
 def export_test_bundle(
@@ -396,6 +569,8 @@ def export_test_bundle(
     function_location: dict[str, Any] | None = None,
     source_file: str | None = None,
     func_meta: dict[str, Any] | None = None,
+    clang_raw: dict[str, Any] | None = None,
+    custom_raw: dict[str, Any] | None = None,
     with_autogen: bool = False,
     with_paths: bool = False,
 ) -> dict[str, Any]:
@@ -415,6 +590,33 @@ def export_test_bundle(
     symbols = [
         enrich_symbol(sym, with_autogen=with_autogen) for sym in typed.get("symbols", [])
     ]
+    # Ensure every parameter is present as a symbol, even if it never appears
+    # in a branch condition (reference/pointer parameters like ``ec``).
+    # Use the full parameter list from the *enriched* signature (which pulls
+    # from func_meta / typed function metadata) so reference parameters that
+    # never participate in a condition still get a symbol entry.
+    full_params = signature.get("parameters", [])
+    if not full_params:
+        full_params = func_meta.get("parameters", []) if func_meta else []
+    param_symbols = _build_all_parameters_as_symbols_from_list(
+        full_params, with_autogen
+    )
+    for ps in param_symbols:
+        if not any(s.get("name") == ps["name"] and s.get("role") == "parameter"
+                   for s in symbols):
+            symbols.append(ps)
+    # Collect classes + fields from the raw parse_result envelopes.
+    raw_classes = _collect_from_results(clang_raw or {}, "classes")
+    raw_classes = [_ensure_fields_for_class(c) for c in raw_classes]
+    if clang_raw and custom_raw:
+        symbols.extend(
+            _build_global_symbols_from_raw(clang_raw, custom_raw)
+        )
+    classes = raw_classes
+    if not classes:
+        classes = _build_classes_from_raw(
+            clang_raw or {}, custom_raw or {}
+        )
     custom_view = export_custom_view(custom_cfg)
     constraints = enrich_constraints(
         typed.get("constraints", []),
@@ -435,6 +637,7 @@ def export_test_bundle(
         "schema_version": SCHEMA_VERSION,
         "function": function_obj,
         "symbols": symbols,
+        "classes": classes,
         "constraints": constraints,
         "cfg_views": {
             "clang": typed["cfg"],
@@ -467,13 +670,13 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    clang_cfg, func_meta, source_file = load_function_bundle_inputs(
+    clang_cfg, func_meta, source_file, clang_raw = load_function_bundle_inputs(
         args.clang,
         args.function,
         function_usr=args.usr,
         engine="clang",
     )
-    custom_cfg, custom_func, custom_source = load_function_bundle_inputs(
+    custom_cfg, custom_func, custom_source, custom_raw = load_function_bundle_inputs(
         args.custom,
         args.function,
         function_usr=args.usr,
@@ -494,6 +697,8 @@ def main() -> int:
         function_location=function_location,
         source_file=source_file,
         func_meta=func_meta,
+        clang_raw=clang_raw,
+        custom_raw=custom_raw,
         with_autogen=args.autogen,
         with_paths=args.paths or args.autogen,
     )
